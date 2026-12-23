@@ -3,6 +3,8 @@ name: build-windows
 on:
   workflow_dispatch:
   push:
+    branches:
+      - main
     tags:
       - "v*"
 
@@ -21,8 +23,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -34,7 +34,7 @@ jobs:
         env:
           VITE_LOCAL_BUILD: "true"
         run: |
-          npm ci
+          npm install
           npm run build:docker
 
       - name: Install backend build requirements
