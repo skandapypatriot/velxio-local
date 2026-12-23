@@ -29,12 +29,15 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Pin npm (Node 22 npm 10.9.8 crashes on this dependency tree)
+        run: npm install -g npm@11 --no-audit --no-fund
+
       - name: Build frontend (local unlock build)
         working-directory: frontend
         env:
           VITE_LOCAL_BUILD: "true"
         run: |
-          npm install
+          npm install --no-audit --no-fund --include=optional
           npm run build:docker
 
       - name: Install backend build requirements
