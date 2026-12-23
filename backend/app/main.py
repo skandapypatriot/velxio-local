@@ -141,6 +141,15 @@ try:
 except ImportError:
     pass
 
+# Local unlocked runtime: SQLite projects/settings/chips/libraries, datasheet
+# downloader, BYOK AI proxy, runtime adapters and extra MCP tools. Always
+# present in this fork; it adds no paywall or account requirement.
+try:
+    from app.local.local_app import register_local
+    register_local(app)
+except Exception as _local_exc:  # pragma: no cover - never block startup
+    logger.warning('local runtime failed to start: %r', _local_exc)
+
 # Optional QEMU board lane. Same extension pattern as `app.pro` above, but a
 # separate package on purpose: the emulators for the paid board families
 # (Raspberry Pi Linux, STM32) ship to velxio.dev AND to Velxio Desktop, while

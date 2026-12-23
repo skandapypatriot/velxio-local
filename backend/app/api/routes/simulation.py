@@ -3,7 +3,7 @@ import logging
 import socket
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from app.services.esp_qemu_manager import esp_qemu_manager
-from app.services.board_access import PRO_BOARD_MESSAGE
+from app.services import board_access
 from app.services.esp32_lib_manager import adc_millivolts, esp_lib_manager
 from app.services import esp32_qemu_access
 from app.core.hooks import dispatch_ws_sim_message, dispatch_ws_sim_disconnect
@@ -105,7 +105,7 @@ async def simulation_websocket(websocket: WebSocket, client_id: str):
                     # no error, no serial output and no stop. Only the two
                     # start messages answer; the rest of the lane's traffic
                     # would just repeat the same line.
-                    await qemu_callback('error', {'message': PRO_BOARD_MESSAGE})
+                    await qemu_callback('error', {'message': board_access.PRO_BOARD_MESSAGE})
 
             # ── ESP32 lifecycle ──────────────────────────────────────────
             elif msg_type == 'start_esp32':
@@ -142,10 +142,18 @@ async def simulation_websocket(websocket: WebSocket, client_id: str):
                             wifi_enabled=wifi_enabled, wifi_hostfwd_port=wifi_hostfwd_port,
                             bus_map=bus_map)
                     else:
-                        logger.warning('[%s] libqemu-xtensa not available — using subprocess fallback', client_id)
-                        esp_qemu_manager.start_instance(
-                            client_id, board, qemu_callback, firmware_b64,
-                            wifi_enabled=wifi_enabled, wifi_hostfwd_port=wifi_hostfwd_port)
+                        from app.local import adapters as local_adapters
+                        esp_info = local_adapters.detect()['esp32']
+                        if not esp_info.get('available'):
+                            await qemu_callback('error', {
+                                'message': local_adapters.missing_message('esp32'),
+                                'code': 'adapter_missing',
+                            })
+                        else:
+                            logger.warning('[%s] libqemu-xtensa not available — using subprocess fallback', client_id)
+                            esp_qemu_manager.start_instance(
+                                client_id, board, qemu_callback, firmware_b64,
+                                wifi_enabled=wifi_enabled, wifi_hostfwd_port=wifi_hostfwd_port)
                 finally:
                     esp32_qemu_access.release(client_id)
 

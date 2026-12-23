@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "adapters": [
+    {
+      "name": "esp32-qemu",
+      "folder": "adapters/qemu",
+      "files": [
+        "libqemu-xtensa.{dll,so,dylib}",
+        "libqemu-riscv32.{dll,so,dylib}",
+        "esp32-v3-rom.bin",
+        "esp32-v3-rom-app.bin",
+        "esp32c3-rom.bin",
+        "esp32s3_rev0_rom.bin"
+      ],
+      "env": ["VELXIO_QEMU_PATH", "QEMU_ESP32_LIB", "QEMU_RISCV32_LIB"],
+      "note": "Optional. Without these the ESP32 start path returns adapter_missing."
+    },
+    {
+      "name": "stm32",
+      "folder": "adapters/stm32",
+      "files": ["libqemu-arm.{dll,so}"],
+      "optional_python_package": "app.pro_boards",
+      "note": "Optional vendor adapter. Otherwise STM32 starts return adapter_missing."
+    },
+    {
+      "name": "raspberry-pi",
+      "folder": "adapters/pi",
+      "files": ["qemu-system-aarch64{.exe,}", "*.img", "*.qcow2", "*.zst"],
+      "optional_python_package": "app.pro_boards",
+      "note": "Optional. Without QEMU and a boot image, Pi Linux starts return adapter_missing."
+    }
+  ]
+}

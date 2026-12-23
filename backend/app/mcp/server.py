@@ -428,3 +428,14 @@ async def generate_code_files(
         "files": [{"name": f"{sketch_name}.ino", "content": sketch_content}],
         "board_fqbn": board_fqbn,
     }
+
+
+# ---------------------------------------------------------------------------
+# Local unlocked tools (projects, canvas, datasheets, serial logs, adapters)
+# ---------------------------------------------------------------------------
+try:
+    from app.local.mcp_local import register_local_mcp as _register_local_mcp
+
+    _register_local_mcp(mcp)
+except Exception as _local_mcp_exc:  # pragma: no cover
+    print(f"[mcp] local tools unavailable: {_local_mcp_exc}", file=sys.stderr)

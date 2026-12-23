@@ -20,6 +20,126 @@ An open-source multi-board emulator and circuit simulator. Write Arduino C++, Mi
 
 ---
 
+## Velxio Local: self-hosted unlocked build (`velxio.exe` / `velxio`)
+
+This fork adds a single-user, self-hosted runtime with **no paywalls and no "online only" locks**. It keeps the Python/FastAPI backend and the React frontend, adds a local SQLite database, a single-port server, a datasheet downloader (CLI, API and UI), BYOK AI, a local MCP server, and optional hardware-engine adapters. It is licensed under **AGPLv3**; the modified and added files are listed below.
+
+### What changed
+
+| Area | Files |
+| --- | --- |
+| Local backend (SQLite WAL store, datasheet cache, AI proxy, adapters, WS hook, MCP tools, CLI) | `backend/app/local/*`, `backend/velxio_cli.py`, `backend/requirements-build.txt` |
+| Backend hooks | `backend/app/main.py` (registers `/api/local`), `backend/app/api/routes/simulation.py` (neutral adapter message), `backend/app/mcp/server.py` (local MCP tools) |
+| Unlock layer (permissive gates, ad suppression, local overlay) | `frontend/src/localOverlay/*`, `frontend/src/lib/localCatalog.ts`, `frontend/src/components/velxio-components/LocalPartElement.ts`, `frontend/src/services/localService.ts`, `frontend/src/utils/localExports.ts`, `frontend/src/main.tsx`, `frontend/src/App.tsx`, `frontend/src/components/ComponentPickerModal.tsx` |
+| Register-level models for gated sensors | `frontend/src/simulation/gated/*` |
+| Packaging | `packaging/velxio.spec`, `build-exe.ps1`, `build-exe.sh`, `Makefile`, `.github/workflows/build-windows.yml`, `runtime/adapters/*` |
+| Tests | `backend/tests/test_local/*`, `frontend/src/__tests__/gated-sensors.test.ts`, `frontend/src/__tests__/local-unlock.test.ts` |
+
+The build flag `VITE_LOCAL_BUILD=true` mounts the local overlay. Without it, the OSS build behaves as before.
+
+### Build
+
+**Windows (PowerShell), output `dist\velxio.exe`:**
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build-exe.ps1
+# then: .\dist\velxio.exe serve --headless --port 3080
+```
+
+**Linux (this is what was built and smoke-tested here), output `dist/velxio`:**
+
+```bash
+./build-exe.sh
+# or: make build-linux
+```
+
+**GitHub Actions:** `.github/workflows/build-windows.yml` runs on `workflow_dispatch` and `v*` tags. It builds the frontend, runs PyInstaller and uploads the artifact named `velxio.exe`.
+
+**Tests:**
+
+```bash
+cd backend && .venv/bin/python -m pytest tests/test_local -q
+cd frontend && npx vitest run src/__tests__/gated-sensors.test.ts src/__tests__/local-unlock.test.ts
+```
+
+**Footprint (measured on the Linux build):** `dist/velxio` is **95 MB** (single file, PyInstaller onefile). Idle server process (API + frontend + SQLite) uses about **4.5 MB RSS** as reported by `ps`. The Windows `.exe` is built from the same spec by CI; it was not built or run inside this Linux sandbox, so its exact size is not measured here (expected in the same ~90–110 MB range).
+
+### Run
+
+```
+velxio.exe                                   # same as: velxio.exe serve (opens http://127.0.0.1:3080/editor)
+velxio.exe serve [--headless] [--host 127.0.0.1] [--port 3080] [--no-browser]
+velxio.exe status                            # runtime status and data paths
+velxio.exe adapters                          # optional hardware adapter availability
+velxio.exe datasheet list [--query TEXT]
+velxio.exe datasheet fetch <id> | --components pro-bme280,pro-scd41 | --all [--force]
+velxio.exe datasheet verify
+velxio.exe bom components.json [-o bom.csv]
+velxio.exe compile sketch.ino [--board arduino:avr:uno] [-o out]
+velxio.exe mcp                               # MCP server on stdio
+```
+
+Data location: `%LOCALAPPDATA%\velxio` on Windows, `~/.local/share/velxio` on Linux, `~/Library/Application Support/velxio` on macOS. Override with `VELXIO_DATA_DIR`. SQLite (WAL mode) lives at `<data>/velxio.db` with tables `projects`, `settings`, `custom_libraries`, `custom_chips`, `datasheets`, `serial_logs`. There is one local user, no login, no project size cap, and `.vlx` export/import still works.
+
+The floating **Local** button in the editor opens the local panel: Status, Projects (save/open/delete in SQLite), Datasheets (search/download/verify/open PDF), Libraries (upload Arduino `.zip`), Chips, AI (provider, base URL, model, API key), Exports (BOM CSV, schematic SVG/PNG).
+
+### Sensor fidelity matrix
+
+All 91 component ads and 17 board ads are registered as real entries under their original ids. Categories:
+
+| Level | Parts | What is modeled |
+| --- | --- | --- |
+| **Register / protocol level** | BME280, BME680/688 (`pro-bme688`), SCD41, BH1750, INA219, INA226, MAX30102, MCP4725, MCP23017, 24LC256, 24C01, MAX6675, MAX31856, MAX31865, MCP3008, RC522, DS18B20 | Real register maps, command/address framing (I2C, SPI, 1-Wire ROM/function commands), datasheet conversion formulas where practical, calibration blocks, status/fault bits, deterministic PRNG noise (seed fixed) and fault injection (`stuck-at-zero`, `stuck-at-max`, `nack`, `bad-crc`, `open-circuit`, `short-circuit`, `saturated`, `disconnected`). DS18B20 also plugs into the Pi bridge 1-Wire master. |
+| **Behavioural analog / digital** | pH-4502C, Gravity industrial pH, soil moisture, MQ-7 CO, AD8232 ECG, line tracker, YF-S201 / YF-S402C, URM09 / URM37 | Library-style transfer curves (soil 1.2–3.0 V, pH 2.5 V at 7, MQ-7 log curve), PQRST ECG waveform, flow pulse frequency 7.5 Hz per L/min, ultrasonic echo 58 us/cm, line tracker LOW on black. Driven by properties and sensor updates. |
+| **Structural / placeholder** | Remaining gated displays, audio, radio, AI-vision and voice parts (e.g. ST7735, ILI9341 touch, MAX7219, NRF24L01, SIM800L, HuskyLens, C4001, m5stack chain displays, etc.) | Real catalogue entries with artwork, pins, properties and attach hook, but no full display/radio engine. |
+
+Notes:
+- BME280 compensation uses the datasheet temperature/pressure formulas. Humidity uses a simplified monotonic linear transfer (0x4000 = 0 %RH, 0xE000 = 100 %RH) so raw ADC words invert cleanly; it is not the full Bosch floating-point humidity polynomial.
+- MCP3008 uses the standard two-byte command framing (`0x01`, then SGL/DIFF bit 7 + channel bits 6..4).
+- MAX31865 uses Callendar-Van Dusen and its inverse; MAX31856/MAX6675 follow their frame layouts and fault status bits.
+- Partner boards (17) are registered as boards with artwork, a generic 18-pin header (`3V3, GND, 5V, EN, IO0..IO13`), pin-number parsing, ESP32/Pi routing hints and `supportsMicroPython`. Board engines are not bundled.
+- Gated parts open in the picker with their original SVGs and no PRO badge. `ProBadge`, `pro_only` gating and online-editor ad cards are suppressed when `VITE_LOCAL_BUILD=true`.
+
+### Datasheet downloader
+
+- Built-in manifest `backend/app/local/datasheets_manifest.json`: **44 documents** (MCUs, modules, gated sensors) with official vendor URLs, optional mirrors, SHA-256 where pinned, and `component_ids` including `pro-*` ids.
+- Extra or override documents: `<data>/datasheets/manifest.local.json` (`{"documents":[...]}`), merged over the built-in list.
+- Mirror override: setting `datasheet_mirror` (SQLite setting) is tried before the official URL; `manifest.local.json` may add `mirrors`. `file://` URLs work, which is also how the tests run fully offline.
+- Fetch verifies the pinned SHA-256 when present, records the observed SHA-256 otherwise, writes to `<data>/datasheets/<filename>`, and updates the `datasheets` table. A checksum mismatch fails with `checksum mismatch` and is not cached. A cached file with a valid hash is reused offline without network access.
+- `verify` re-hashes cached files and marks corrupt entries.
+- UI: Local panel → Datasheets (search, download, "Fetch for canvas parts", open PDF). API: `/api/local/datasheets*`. CLI: `velxio datasheet list|fetch|verify`.
+- In this sandbox, live vendor downloads were not tested (no vendor network access); the fetch, mirror, checksum, failure and offline-reuse paths are covered by tests using local `file://` documents.
+
+### AI (BYOK) and MCP
+
+- Settings stored in SQLite: `ai_provider` (`openai-compatible` or `ollama`), `ai_base_url` (default `http://localhost:11434/v1`, Ollama default needs no cloud key), `ai_model` (default `llama3.1`), `ai_api_key` (masked in GET, kept when sent blank). No cloud key is required by default.
+- Endpoints: `/api/local/ai/status`, `/api/local/ai/models`, `/api/local/ai/chat`. Errors from the provider are returned as clear messages.
+- MCP: the existing FastMCP server now also registers local tools (projects, datasheets, adapters, BOM, status). Run with `velxio mcp` over stdio. 24 tools are listed in this build.
+
+### Assumptions
+
+1. Single-user local mode; no accounts, no cloud sync, no multi-tenant isolation. GitHub PAT storage is a settings field only (no push implemented).
+2. The backend stays Python/FastAPI and is packaged by PyInstaller as one file with an internal extraction dir (onefile). The SQLite database and caches live in the user data dir, not in the extraction dir.
+3. "Unlocked" means the gates, ads and PRO badges are removed, and gated parts are real catalogue entries with the fidelity described above. It does NOT include closed-source emulator binaries: ESP32 QEMU libraries, STM32, and Raspberry Pi QEMU images stay optional and user-supplied.
+4. Missing hardware engines return a clear `adapter_missing` / "not installed" message, not a paywall prompt. Licence-gated upstream endpoints are not bypassed.
+5. Partner boards are registered with a generic header; exact board pinouts and onboard peripherals require an adapter or an overlay package.
+6. Datasheet manifest URLs are official vendor locations; URLs and hashes can be overridden or mirrored, and no vendor PDF is redistributed in the repository.
+7. BOM export uses the existing backend CSV format (`Designators, Quantity, Component ID, Name, Category, Value, Properties`); the Local panel uses the backend when reachable and falls back to a client-side CSV.
+
+### Adapter hooks
+
+- Adapter files live in `<data>/adapters/` (or `VELXIO_ADAPTERS_DIR`): `qemu/` (`libqemu-xtensa`, `libqemu-riscv32`, ESP32 ROMs), `stm32/` (`libqemu-arm`), `pi/` (`qemu-system-aarch64`, boot images). See `runtime/adapters/README.md` and `manifest.example.json`.
+- Optional Python packages `app.pro_boards` / `app.pro` are detected at startup if installed into the backend environment.
+- Hooks: WS simulation handler (`app.local.adapters.install_ws_handler`) answers STM32/Pi messages with `adapter_missing` when no adapter is present; `board_access.PRO_BOARD_MESSAGE` is replaced at startup; ESP32 start checks the backend libraries; datasheet mirror via `manifest.local.json` / `datasheet_mirror`.
+- Environment variables: `VELXIO_DATA_DIR`, `VELXIO_ADAPTERS_DIR`, `VELXIO_DB_PATH`, `VELXIO_DATASHEET_CACHE`, `VELXIO_FRONTEND_DIST`, `VELXIO_QEMU_PATH`, `QEMU_ESP32_LIB`, `QEMU_RISCV32_LIB`.
+
+### Known limits of this delivery
+
+- The Windows `.exe` was not built or run in this Linux sandbox. It is produced by `build-exe.ps1` or the `build-windows` workflow. The Linux single-file binary was built and smoke-tested (status, datasheet list, `serve --headless`, SPA route `/editor`, `/api/local/status`, project create, BOM export).
+- The frontend UI itself (Local panel, picker without PRO badges, part placement and simulation in the browser) was not visually tested in a browser here; it was covered by build, TypeScript check of the new files and unit tests.
+- The repo has pre-existing TypeScript errors in unrelated test files and in the OSS `@pro` stub imports in `main.tsx`; the new local files typecheck clean. The production build (`npm run build:docker`) succeeds.
+- Do not commit `dist/`, `build/` or `backend/.venv`.
+
 ## Support the Project
 
 Velxio is free and open-source. Building and maintaining a full multi-board emulator takes a lot of time — if it saves you time or you enjoy the project, sponsoring me directly helps keep development going.

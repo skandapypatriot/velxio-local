@@ -81,7 +81,13 @@ requestAnimationFrame(() => {
 //     velxio.dev with cookies the desktop doesn't have).
 //   - VITE_PRO_BUILD only (web) → full mountPro with every surface.
 // VITE_DESKTOP alone (no pro) stays a pure-OSS desktop build.
-if (import.meta.env.VITE_PRO_BUILD) {
+if (import.meta.env.VITE_LOCAL_BUILD) {
+  // Self-hosted unlock overlay: registers gated parts/boards, removes gates.
+  import('./localOverlay/unlock')
+    .then((m) => m.mountLocalOverlay())
+    .catch((err) => console.warn('[local] failed to load overlay:', err))
+    .finally(markProOverlaySettled);
+} else if (import.meta.env.VITE_PRO_BUILD) {
   if (import.meta.env.VITE_DESKTOP) {
     import('@pro/desktop_index')
       .then((m) => m.mountProDesktop?.())

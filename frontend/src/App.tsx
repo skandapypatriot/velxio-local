@@ -15,6 +15,7 @@ import { NON_DEFAULT_LOCALES } from './i18n/config';
 import { useProRoutes, useProRoutesSettled } from './lib/proRoutes';
 import { triggerSessionCheck } from './lib/proSession';
 import { MessageDialogHost } from './components/ui/MessageDialogHost';
+import { LocalPanel } from './localOverlay/LocalPanel';
 import './App.css';
 
 /**
@@ -141,6 +142,7 @@ function App() {
       </LocaleSync>
       {/* Global alert() replacement — opened from anywhere (React or plain
           .ts) via showMessageDialog() in store/useMessageDialogStore. */}
+      {import.meta.env.VITE_LOCAL_BUILD && <LocalPanel />}
       <MessageDialogHost />
     </Router>
   );

@@ -1166,7 +1166,7 @@ const ComponentCard: React.FC<ComponentCardProps> = ({ component, onSelect, hove
       hover={hover}
       name={component.name}
       description={component.description || null}
-      badge={component.custom ? <CustomBadge /> : isProBoardKind(component.id) && <ProBadge />}
+      badge={component.custom ? <CustomBadge /> : isProBoardKind(component.id) && !import.meta.env.VITE_LOCAL_BUILD && <ProBadge />}
       thumbnail={
         boardArt ? (
           <img
@@ -1239,7 +1239,7 @@ const BoardCard: React.FC<BoardCardProps> = ({ kind, onSelect, hoverApi }) => {
       pinCount: 0,
       properties: [],
       tags: [],
-      pro_only: isProBoardKind(kind),
+      pro_only: isProBoardKind(kind) && !import.meta.env.VITE_LOCAL_BUILD,
     }),
     hoverApi,
   );
@@ -1322,7 +1322,7 @@ const BoardCard: React.FC<BoardCardProps> = ({ kind, onSelect, hoverApi }) => {
       hover={hover}
       name={BOARD_KIND_LABELS[kind]}
       description={BOARD_DESCRIPTIONS[kind] ?? getProBoard(kind)?.description ?? ''}
-      badge={isProBoardKind(kind) && <ProBadge />}
+      badge={isProBoardKind(kind) && !import.meta.env.VITE_LOCAL_BUILD && <ProBadge />}
       thumbnail={reactThumbnail ?? <div ref={thumbnailRef} className="component-preview" />}
     />
   );

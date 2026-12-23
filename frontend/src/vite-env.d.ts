@@ -103,3 +103,9 @@ declare namespace JSX {
     'velxio-motor-driver-l293d': any;
   }
 }
+
+interface ImportMetaEnv {
+  readonly VITE_LOCAL_BUILD?: string;
+  readonly VITE_PRO_BUILD?: string;
+  readonly VITE_DESKTOP?: string;
+}

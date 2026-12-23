@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Build frontend + single-file Linux executable: dist/velxio
+# Usage: ./build-exe.sh [--skip-frontend] [--skip-install]
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$ROOT"
+
+SKIP_FRONTEND=0
+SKIP_INSTALL=0
+for arg in "$@"; do
+  case "$arg" in
+    --skip-frontend) SKIP_FRONTEND=1 ;;
+    --skip-install) SKIP_INSTALL=1 ;;
+    *) echo "Unknown option: $arg" >&2; exit 2 ;;
+  esac
+done
+
+if [ "$SKIP_FRONTEND" -eq 0 ]; then
+  echo "==> Building frontend (VITE_LOCAL_BUILD=true)"
+  (
+    cd frontend
+    if [ "$SKIP_INSTALL" -eq 0 ] && [ ! -d node_modules ]; then npm ci; fi
+    VITE_LOCAL_BUILD=true npm run build:docker
+  )
+fi
+
+VENV="$ROOT/backend/.venv"
+if [ ! -d "$VENV" ]; then
+  echo "==> Creating Python virtualenv"
+  python3 -m venv "$VENV"
+fi
+PY="$VENV/bin/python"
+PI="$VENV/bin/pyinstaller"
+
+if [ "$SKIP_INSTALL" -eq 0 ]; then
+  echo "==> Installing backend build requirements"
+  "$PY" -m pip install --upgrade pip
+  "$PY" -m pip install -r "$ROOT/backend/requirements.txt" -r "$ROOT/backend/requirements-build.txt"
+fi
+
+echo "==> Running PyInstaller"
+"$PI" --noconfirm --clean "$ROOT/packaging/velxio.spec"
+
+EXE="$ROOT/dist/velxio"
+if [ ! -f "$EXE" ]; then
+  echo "Build finished but dist/velxio is missing" >&2
+  exit 1
+fi
+SIZE=$(du -h "$EXE" | cut -f1)
+echo "==> Built $EXE ($SIZE)"
+echo "    Run: \"$EXE\" serve --headless --port 3080"
