@@ -11,13 +11,33 @@ on:
 jobs:
   build-windows:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 360
     defaults:
       run:
         shell: pwsh
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          Write-Host "Disk before:"
+          Get-PSDrive C | Select-Object Used,Free
+          foreach ($dir in @(
+            "C:\Program Files\Android\android-sdk",
+            "C:\Program Files (x86)\Android",
+            "$env:USERPROFILE\.android",
+            "C:\Program Files\dotnet",
+            "C:\Program Files\Microsoft SDKs",
+            "C:\hostedtoolcache"
+          )) {
+            if (Test-Path $dir) {
+              Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
+              Write-Host "Removed $dir"
+            }
+          }
+          Write-Host "Disk after:"
+          Get-PSDrive C | Select-Object Used,Free
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -45,18 +65,87 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r backend/requirements.txt -r backend/requirements-build.txt
 
+      # arduino-cli + Arduino AVR, Raspberry Pi Pico (RP2040) and ESP32 cores.
+      # The cores are installed for the Windows host, so the compilers inside
+      # the exe are Windows binaries. The archive is bundled by velxio.spec.
+      - name: Build bundled toolchains (AVR, RP2040, ESP32)
+        run: |
+          python packaging/build_toolchains.py --out runtime/toolchains/toolchains.zip
+          $zip = Get-Item "runtime\toolchains\toolchains.zip"
+          Write-Host ("toolchains.zip: {0:N1} MB" -f ($zip.Length / 1MB))
+          if ($LASTEXITCODE -ne 0) { throw "build_toolchains.py failed" }
+
       - name: Build velxio.exe (PyInstaller)
         run: |
           pyinstaller --noconfirm --clean packaging/velxio.spec
 
-      - name: Smoke test the executable
+      - name: Remove build scratch to free disk
         run: |
-          $env:VELXIO_DATA_DIR = Join-Path $env:RUNNER_TEMP "velxio-smoke"
+          Remove-Item -Recurse -Force build -ErrorAction SilentlyContinue
+          Remove-Item -Recurse -Force frontend\node_modules -ErrorAction SilentlyContinue
+          Get-PSDrive C | Select-Object Used,Free
+
+      - name: Smoke test the executable (status + bundled compile for 3 boards)
+        run: |
+          $ErrorActionPreference = "Stop"
+          $data = Join-Path $env:RUNNER_TEMP "velxio-smoke"
+          $env:VELXIO_DATA_DIR = $data
           if (-not (Test-Path "dist\velxio.exe")) { throw "dist\velxio.exe not produced" }
+
           & "dist\velxio.exe" status
           if ($LASTEXITCODE -ne 0) { throw "velxio.exe status failed" }
+
+          $sketchDir = Join-Path $env:RUNNER_TEMP "sketch"
+          New-Item -ItemType Directory -Force -Path $sketchDir | Out-Null
+          @'
+          void setup() { pinMode(LED_BUILTIN, OUTPUT); }
+          void loop() { digitalWrite(LED_BUILTIN, HIGH); delay(200); digitalWrite(LED_BUILTIN, LOW); delay(200); }
+          '@ | Set-Content -Path (Join-Path $sketchDir "blink.ino") -Encoding ascii
+
+          $boards = @("arduino:avr:uno", "rp2040:rp2040:rpipico", "esp32:esp32:esp32")
+          foreach ($board in $boards) {
+            Write-Host "==> Compiling blink.ino for $board with bundled toolchains"
+            & "dist\velxio.exe" compile (Join-Path $sketchDir "blink.ino") --board $board -o (Join-Path $env:RUNNER_TEMP "out.hex")
+            if ($LASTEXITCODE -ne 0) { throw "compile failed for $board" }
+            if (-not (Test-Path (Join-Path $env:RUNNER_TEMP "out.hex"))) { throw "no output for $board" }
+          }
+
           $size = [math]::Round((Get-Item "dist\velxio.exe").Length / 1MB, 1)
           Write-Host "velxio.exe size: $size MB"
+
+      - name: Smoke test the server (headless, no browser)
+        run: |
+          $ErrorActionPreference = "Stop"
+          $env:VELXIO_DATA_DIR = Join-Path $env:RUNNER_TEMP "velxio-smoke"
+          $log = Join-Path $env:RUNNER_TEMP "velxio-serve.log"
+          $proc = Start-Process -FilePath "dist\velxio.exe" -ArgumentList "serve","--headless","--host","127.0.0.1","--port","3080" -PassThru -RedirectStandardOutput $log -RedirectStandardError "$log.err" -WindowStyle Hidden
+          try {
+            $ok = $false
+            for ($i = 0; $i -lt 60; $i++) {
+              Start-Sleep -Seconds 2
+              try {
+                $status = Invoke-RestMethod -Uri "http://127.0.0.1:3080/api/local/status" -TimeoutSec 5
+                $ok = $true
+                break
+              } catch {}
+            }
+            if (-not $ok) {
+              Get-Content $log -ErrorAction SilentlyContinue | Select-Object -Last 40
+              Get-Content "$log.err" -ErrorAction SilentlyContinue | Select-Object -Last 40
+              throw "server did not answer /api/local/status"
+            }
+            $editor = Invoke-WebRequest -Uri "http://127.0.0.1:3080/editor" -UseBasicParsing -TimeoutSec 15
+            if ($editor.StatusCode -ne 200) { throw "editor returned $($editor.StatusCode)" }
+            Write-Host "unlocked: $($status.unlocked)"
+            Write-Host "toolchains extracted: $($status.toolchains.extracted)"
+            Write-Host "cores: $($status.toolchains.cores -join ', ')"
+            if (-not $status.toolchains.extracted) { throw "bundled toolchains were not extracted" }
+            if (-not ($status.toolchains.cores -match "esp32:esp32")) { throw "ESP32 core missing" }
+            if (-not ($status.toolchains.cores -match "rp2040:rp2040")) { throw "RP2040 core missing" }
+            if (-not ($status.toolchains.cores -match "arduino:avr")) { throw "AVR core missing" }
+          } finally {
+            if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+          }
 
       - name: Upload velxio.exe artifact
         uses: actions/upload-artifact@v4

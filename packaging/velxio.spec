@@ -11,6 +11,12 @@ datas = [(str(BACKEND / "app" / "local" / "datasheets_manifest.json"), "app/loca
 datas += collect_data_files("app")
 if FRONTEND_DIST.is_dir() and (FRONTEND_DIST / "index.html").is_file():
     datas.append((str(FRONTEND_DIST), "frontend_dist"))
+# Pre-built Arduino toolchains (arduino-cli + AVR, RP2040 and ESP32 cores).
+# Built by packaging/build_toolchains.py. No size cap: the payload rides inside
+# the onefile executable (PyInstaller's archive limit is 4 GiB).
+TOOLCHAIN_BUNDLE = ROOT / "runtime" / "toolchains" / "toolchains.zip"
+if TOOLCHAIN_BUNDLE.is_file():
+    datas.append((str(TOOLCHAIN_BUNDLE), "toolchains"))
 
 hiddenimports = []
 for pkg in (

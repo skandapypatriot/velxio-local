@@ -1,0 +1,108 @@
+name: Screenshots
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "frontend/**"
+      - "scripts/capture-screenshots.cjs"
+      - ".github/workflows/screenshots.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: screenshots
+  cancel-in-progress: true
+
+jobs:
+  screenshots:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Build frontend (local unlock build)
+        working-directory: frontend
+        env:
+          VITE_LOCAL_BUILD: "true"
+        run: |
+          npm install --no-audit --no-fund --include=optional
+          npm run build:docker
+
+      - name: Install backend requirements
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r backend/requirements.txt
+
+      - name: Start server
+        env:
+          VELXIO_DATA_DIR: ${{ runner.temp }}/velxio-shots-data
+          VELXIO_NO_BROWSER: "1"
+        run: |
+          pkill -f "app.local.cli serve" || true
+          sleep 1
+          cd backend
+          nohup python -m app.local.cli serve --headless --host 127.0.0.1 --port 3080 > "$RUNNER_TEMP/velxio-serve.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/velxio.pid"
+          for i in $(seq 1 60); do
+            if curl -sf http://127.0.0.1:3080/api/local/status > /dev/null; then break; fi
+            sleep 2
+          done
+          curl -sf http://127.0.0.1:3080/api/local/status | head -c 400
+          echo
+          curl -sf -o /dev/null -w "editor HTTP %{http_code}\n" http://127.0.0.1:3080/editor
+
+      - name: Install Playwright Chromium
+        working-directory: ${{ runner.temp }}
+        run: |
+          npm init -y > /dev/null
+          npm install playwright --no-audit --no-fund
+          npx playwright install --with-deps chromium
+
+      - name: Capture screenshots
+        env:
+          NODE_PATH: ${{ runner.temp }}/node_modules
+        run: |
+          node scripts/capture-screenshots.cjs http://127.0.0.1:3080 docs/screenshots
+
+      - name: Stop server
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/velxio.pid" ]; then kill "$(cat "$RUNNER_TEMP/velxio.pid")" || true; fi
+          tail -30 "$RUNNER_TEMP/velxio-serve.log" || true
+
+      - name: Upload screenshots artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: docs/screenshots/*.png
+          if-no-files-found: warning
+          retention-days: 30
+
+      - name: Commit updated screenshots
+        if: github.event_name != 'pull_request'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/screenshots
+          if git diff --cached --quiet; then
+            echo "screenshots unchanged"
+          else
+            git commit -m "Update UI screenshots [skip ci]"
+            git push
+          fi

@@ -1,0 +1,197 @@
+name: Release
+
+# Creates a GitHub release with velxio.exe when every check for a commit on
+# main has passed. Each check workflow completion re-runs this workflow; the
+# last one to finish sees all checks green and publishes the release.
+# Can also be run by hand (workflow_dispatch) for the current main commit.
+on:
+  workflow_run:
+    workflows:
+      - build-windows
+      - Backend Unit Tests
+      - Backend E2E Tests
+      - Frontend Tests
+      - Circuit Sandbox Tests
+    types:
+      - completed
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.head_branch == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check that all workflows passed
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = "workflow_run" ] && [ "$RUN_CONCLUSION" != "success" ]; then
+            echo "::notice ::${{ github.event.workflow_run.name }} finished with '$RUN_CONCLUSION' — no release."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$EVENT" = "workflow_run" ]; then
+            SHA="$RUN_SHA"
+          else
+            SHA="$(gh api "repos/$REPO/commits/main" --jq .sha)"
+          fi
+          export SHA
+          export RUNNER_TEMP
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+
+          # Release workflow itself is not part of the gate.
+          gh api "repos/$REPO/actions/runs?head_sha=$SHA&per_page=100" > "$RUNNER_TEMP/runs.json"
+          python3 - <<'PY' > "$RUNNER_TEMP/verdict.txt"
+          import json, os
+          data = json.load(open(os.environ["RUNNER_TEMP"] + "/runs.json"))
+          runs = data.get("workflow_runs", [])
+          latest = {}
+          for r in runs:
+              name = r["name"]
+              if name == "Release":
+                  continue
+              if r["head_sha"] != os.environ["SHA"]:
+                  continue
+              # Keep the newest run of each workflow for this commit.
+              if name not in latest or (r["created_at"], r["id"]) > (latest[name]["created_at"], latest[name]["id"]):
+                  latest[name] = r
+          if not latest:
+              print("wait")
+              print("no workflow runs found yet")
+              raise SystemExit
+          pending = []
+          failed = []
+          for name, r in sorted(latest.items()):
+              if r["status"] != "completed":
+                  pending.append(f"{name} ({r['status']})")
+              elif r["conclusion"] not in ("success", "skipped", "neutral"):
+                  failed.append(f"{name} ({r['conclusion']})")
+          if failed:
+              print("failed")
+              print("failed checks: " + ", ".join(failed))
+          elif pending:
+              print("wait")
+              print("still running: " + ", ".join(pending))
+          elif "build-windows" not in latest or latest["build-windows"]["conclusion"] != "success":
+              print("wait")
+              print("build-windows has not succeeded for this commit yet")
+          else:
+              print("ready")
+              print("all checks passed: " + ", ".join(sorted(latest)))
+          PY
+          VERDICT="$(head -1 "$RUNNER_TEMP/verdict.txt")"
+          REASON="$(tail -n +2 "$RUNNER_TEMP/verdict.txt" | tr '\n' ' ')"
+          echo "verdict: $VERDICT — $REASON"
+          if [ "$VERDICT" = "failed" ]; then
+            echo "::error ::$REASON"
+            exit 1
+          fi
+          if [ "$VERDICT" = "wait" ]; then
+            echo "::notice ::$REASON. The next completed workflow run triggers this job again."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+          # Remember the build-windows run id that produced the exe.
+          BUILD_ID="$(python3 -c "import json,sys; d=json.load(open('$RUNNER_TEMP/runs.json')); r=[x for x in d['workflow_runs'] if x['name']=='build-windows' and x['head_sha']=='$SHA' and x['conclusion']=='success']; r.sort(key=lambda x:x['id']); print(r[-1]['id'] if r else '')")"
+          echo "build_run_id=$BUILD_ID" >> "$GITHUB_OUTPUT"
+
+      - name: Check out repository
+        if: steps.gate.outputs.ready == 'true'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ steps.gate.outputs.sha }}
+
+      - name: Pick next version and skip if already released
+        id: version
+        if: steps.gate.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          SHA="${{ steps.gate.outputs.sha }}"
+          # If a release already points at this commit, do nothing.
+          gh api "repos/$REPO/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
+          DONE="$(python3 -c "import json; d=json.load(open('$RUNNER_TEMP/releases.json')); print('yes' if any(r['target_commitish']=='$SHA' for r in d) else 'no')")"
+          if [ "$DONE" = "yes" ]; then
+            echo "::notice ::A release already exists for $SHA."
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          gh api "repos/$REPO/git/matching-refs/tags/v" > "$RUNNER_TEMP/tags.json"
+          NEXT="$(python3 - <<'PY'
+          import json, os, re
+          refs = json.load(open(os.environ["RUNNER_TEMP"] + "/tags.json"))
+          vers = []
+          for ref in refs:
+              m = re.match(r"refs/tags/v(\d+)\.(\d+)\.(\d+)$", ref["ref"])
+              if m:
+                  vers.append(tuple(int(x) for x in m.groups()))
+          if vers:
+              major, minor, patch = max(vers)
+              patch += 1
+          else:
+              major, minor, patch = 3, 0, 7
+          print(f"v{major}.{minor}.{patch}")
+          PY
+          )"
+          echo "tag=$NEXT" >> "$GITHUB_OUTPUT"
+          echo "needed=true" >> "$GITHUB_OUTPUT"
+          echo "Next version: $NEXT"
+
+      - name: Download velxio.exe from build-windows
+        if: steps.version.outputs.needed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          gh run download "${{ steps.gate.outputs.build_run_id }}" -R "$REPO" -n velxio.exe -D dist
+          ls -l dist
+          test -f dist/velxio.exe
+
+      - name: Create release
+        if: steps.version.outputs.needed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ steps.version.outputs.tag }}
+          SHA: ${{ steps.gate.outputs.sha }}
+        run: |
+          set -euo pipefail
+          SIZE="$(du -h dist/velxio.exe | cut -f1)"
+          cat > "$RUNNER_TEMP/notes.md" <<EOF
+          Velxio Local $TAG — self-hosted single-file Windows build.
+
+          - **velxio.exe** ($SIZE): starts the backend and frontend on http://127.0.0.1:3080 and opens the browser.
+          - Bundled Arduino toolchains: Arduino AVR, Raspberry Pi Pico (RP2040) and ESP32 Arduino cores. First run extracts them once (~3 GB) and needs no internet for compiling.
+          - Source commit: $SHA
+
+          Run: double-click \`velxio.exe\`, or \`velxio.exe serve --headless --port 3080\` (no browser).
+
+          Fork of Velxio (AGPLv3). Upstream: https://github.com/davidmonterocrespo24/velxio
+          EOF
+          gh release create "$TAG" dist/velxio.exe \
+            --repo "$REPO" \
+            --target "$SHA" \
+            --title "Velxio Local $TAG" \
+            --notes-file "$RUNNER_TEMP/notes.md"
+          echo "Created release $TAG for $SHA"

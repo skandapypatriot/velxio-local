@@ -10,6 +10,15 @@ logging.basicConfig(level=logging.INFO, format='%(levelname)s %(name)s: %(messag
 if sys.platform == 'win32':
     asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
 
+# Bundled toolchains: extract on first use and point arduino-cli at the
+# private data dir. Must run before the compile routes are imported, because
+# they construct the compile services at import time.
+try:
+    from app.local.toolchains import configure_env as _configure_toolchains
+    _configure_toolchains()
+except Exception as _toolchain_exc:  # pragma: no cover - never block startup
+    logging.getLogger(__name__).warning('bundled toolchains not configured: %r', _toolchain_exc)
+
 from fastapi.responses import JSONResponse
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware

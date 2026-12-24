@@ -23,7 +23,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from app.local import paths
+from app.local import paths, toolchains
 
 LIB_EXT = ".dll" if sys.platform == "win32" else (".dylib" if sys.platform == "darwin" else ".so")
 EXE_EXT = ".exe" if sys.platform == "win32" else ""
@@ -100,7 +100,7 @@ def detect() -> dict[str, Any]:
     stm = _stm32_files()
     pi = _pi_files()
     pro_boards = _has_pro_boards()
-    arduino_cli = shutil.which("arduino-cli") or (str(paths.tools_dir() / "arduino-cli" / f"arduino-cli{EXE_EXT}") if (paths.tools_dir() / "arduino-cli" / f"arduino-cli{EXE_EXT}").is_file() else None)
+    arduino_cli = toolchains.locate_arduino_cli()
     esp_ok = bool(esp.get("xtensa")) and bool(esp.get("riscv"))
     return {
         "data_dir": str(paths.data_dir()),
@@ -130,6 +130,7 @@ def detect() -> dict[str, Any]:
             "note": ADAPTER_MISSING_MESSAGES["pi"] if not (pi.get("qemu") and pi.get("images")) or pro_boards else "",
         },
         "arduino_cli": {"available": bool(arduino_cli), "path": arduino_cli},
+        "toolchains": toolchains.status(),
         "espidf": {
             "available": bool(os.environ.get("IDF_PATH") or Path("/opt/esp-idf-v5").is_dir()),
             "path": os.environ.get("IDF_PATH") or ("/opt/esp-idf-v5" if Path("/opt/esp-idf-v5").is_dir() else None),

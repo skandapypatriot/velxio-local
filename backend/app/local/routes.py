@@ -6,7 +6,7 @@ from typing import Any
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 
-from app.local import adapters, paths
+from app.local import adapters, paths, toolchains
 from app.local.ai import AIError, AIService
 from app.local.datasheets import DatasheetError, DatasheetService
 from app.local.exports import components_to_bom_csv
@@ -38,6 +38,7 @@ def local_status() -> dict[str, Any]:
         "datasheets_cached": cached,
         "datasheets_total": len(ds.list_docs()),
         "adapters": info,
+        "toolchains": toolchains.status(),
     }
 
 

@@ -1,580 +1,143 @@
-# Velxio: Arduino & Embedded Board Emulator
+# Velxio Local
 
-**Live at [velxio.dev](https://velxio.dev)**
+**A self-hosted fork of [Velxio](https://github.com/davidmonterocrespo24/velxio)** — an open-source Arduino, ESP32 and Raspberry Pi Pico emulator and circuit simulator that runs in the browser.
 
-An open-source multi-board emulator and circuit simulator. Write Arduino C++, MicroPython, ESP-IDF or Python, compile it, and run it against real CPU emulation with 150+ interactive electronic components — all in your browser.
+Velxio Local packs the whole app into **one executable file**. Double-click it: the backend and the frontend start on your own computer, and your default browser opens the editor. The file also carries the compilers, so you can compile for **Arduino (AVR), Raspberry Pi Pico (RP2040) and ESP32** with no internet connection and no Arduino IDE installed.
 
-**40 boards &middot; 5 CPU families**: AVR8 (ATmega / ATtiny), ARM Cortex-M (RP2040 / RP2350 / STM32), Xtensa LX6/LX7 (ESP32 / ESP32-S3), RISC-V (ESP32-C3 / ESP32-C6) and ARM Cortex-A Linux (Raspberry Pi Zero to 5).
+> This project is a fork. It is not the official Velxio release. The original project lives at [davidmonterocrespo24/velxio](https://github.com/davidmonterocrespo24/velxio), and all credit for the core emulator and simulator goes to its authors. This fork is licensed under the same **AGPLv3** license (see [LICENSE](LICENSE)).
 
-![Visitors](https://visitor-badge.laobi.icu/badge?page_id=davidmonterocrespo24/velxio)
-[![Live Demo](https://img.shields.io/badge/Live%20Demo-velxio.dev-007acc?style=for-the-badge)](https://velxio.dev)
-[![Docker Image](https://img.shields.io/badge/Docker-ghcr.io%2Fdavidmonterocrespo24%2Fvelxio-2496ED?style=for-the-badge&logo=docker&logoColor=white)](https://github.com/davidmonterocrespo24/velxio/pkgs/container/velxio)
-[![GitHub stars](https://img.shields.io/github/stars/davidmonterocrespo24/velxio?style=for-the-badge)](https://github.com/davidmonterocrespo24/velxio/stargazers)
-[![Discord](https://img.shields.io/badge/Discord-Join%20Community-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/3mARjJrh4E)
-[![License: AGPLv3](https://img.shields.io/badge/License-AGPL%20v3-blue?style=for-the-badge)](LICENSE)
-[![Commercial License](https://img.shields.io/badge/Commercial%20License-Available-green?style=for-the-badge)](COMMERCIAL_LICENSE.md)
+![Velxio Local editor](docs/screenshots/editor.png)
 
----
+## What this fork adds
 
-[![Product Hunt](https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1092514&theme=dark&t=1772998619179)](https://www.producthunt.com/products/velxio)
+- **One file, two servers, one port.** `velxio.exe` (Windows) or `velxio` (Linux) serves the REST API and the web UI on `http://127.0.0.1:3080` and opens the browser at `/editor`.
+- **Bundled toolchains inside the executable.** `arduino-cli` plus the Arduino AVR, RP2040 (Pico) and ESP32 cores, with their compilers, are stored in the file. On first start they are extracted once to your data folder; after that, compiling needs no download.
+- **No size limit.** The compilers ride inside the single file (PyInstaller archive limit is 4 GiB; the full bundle is about 3 GB). Nothing is stripped to hit an app-store size limit.
+- **No accounts, no paywalls.** The "local unlock" overlay removes login gates and marks "online only" features as available. The local panel shows status, projects, datasheets, libraries, chips, AI (bring your own key) and exports.
+- **Local data only.** Projects and datasheets live in a local SQLite database under your data folder (default: `%LOCALAPPDATA%\Velxio` on Windows, `~/.local/share/velxio` on Linux).
+- **Zero-question startup.** Running the file with no argument starts the server and opens the browser. Flags such as `--port 3081` or `--headless` work without writing `serve` first.
 
----
+## Screenshots
 
-## Velxio Local: self-hosted unlocked build (`velxio.exe` / `velxio`)
-
-This fork adds a single-user, self-hosted runtime with **no paywalls and no "online only" locks**. It keeps the Python/FastAPI backend and the React frontend, adds a local SQLite database, a single-port server, a datasheet downloader (CLI, API and UI), BYOK AI, a local MCP server, and optional hardware-engine adapters. It is licensed under **AGPLv3**; the modified and added files are listed below.
-
-### What changed
-
-| Area | Files |
+| Local panel (unlocked build) | Component picker |
 | --- | --- |
-| Local backend (SQLite WAL store, datasheet cache, AI proxy, adapters, WS hook, MCP tools, CLI) | `backend/app/local/*`, `backend/velxio_cli.py`, `backend/requirements-build.txt` |
-| Backend hooks | `backend/app/main.py` (registers `/api/local`), `backend/app/api/routes/simulation.py` (neutral adapter message), `backend/app/mcp/server.py` (local MCP tools) |
-| Unlock layer (permissive gates, ad suppression, local overlay) | `frontend/src/localOverlay/*`, `frontend/src/lib/localCatalog.ts`, `frontend/src/components/velxio-components/LocalPartElement.ts`, `frontend/src/services/localService.ts`, `frontend/src/utils/localExports.ts`, `frontend/src/main.tsx`, `frontend/src/App.tsx`, `frontend/src/components/ComponentPickerModal.tsx` |
-| Register-level models for gated sensors | `frontend/src/simulation/gated/*` |
-| Packaging | `packaging/velxio.spec`, `build-exe.ps1`, `build-exe.sh`, `Makefile`, `.github/workflows/build-windows.yml`, `runtime/adapters/*` |
-| Tests | `backend/tests/test_local/*`, `frontend/src/__tests__/gated-sensors.test.ts`, `frontend/src/__tests__/local-unlock.test.ts` |
+| ![Local panel](docs/screenshots/local-panel.png) | ![Component picker](docs/screenshots/component-picker.png) |
 
-The build flag `VITE_LOCAL_BUILD=true` mounts the local overlay. Without it, the OSS build behaves as before.
+| Examples gallery | Editor with Blink example |
+| --- | --- |
+| ![Examples](docs/screenshots/examples.png) | ![Editor](docs/screenshots/editor.png) |
 
-### Build
+These images are captured from the running app. The `Screenshots` workflow (`.github/workflows/screenshots.yml`) rebuilds them with Playwright and commits them to `docs/screenshots/`.
+
+## Quick start
+
+### Windows
+
+1. Get `velxio.exe` from the [latest release](https://github.com/skandapypatriot/velxio-local/releases) or from a `build-windows` artifact.
+2. Double-click `velxio.exe`.
+3. Wait for the first-run message. The file extracts its toolchains (about 3 GB, one time) and then opens `http://127.0.0.1:3080/editor` in your default browser.
+
+### Command line
+
+```text
+velxio                      start server + open browser (same as: velxio serve)
+velxio --port 3081          change the port
+velxio serve --headless     start server, do not open a browser
+velxio serve --host 0.0.0.0 listen on all interfaces
+velxio status               JSON status: data dir, adapters, bundled toolchains
+velxio compile blink.ino --board esp32:esp32:esp32 -o blink.hex
+velxio datasheet list       list known datasheets
+velxio bom parts.json -o bom.csv
+velxio mcp                  stdio MCP server for AI assistants
+```
+
+Set `VELXIO_NO_BROWSER=1` to turn off the browser window. Set `VELXIO_DATA_DIR` to move the data folder. Set `VELXIO_TOOLCHAIN_BUNDLE` to point at another `toolchains.zip`.
+
+### Supported compile targets
+
+| Family | Board IDs (FQBN) |
+| --- | --- |
+| Arduino AVR | `arduino:avr:uno`, `arduino:avr:nano`, `arduino:avr:mega`, ATtiny boards |
+| Raspberry Pi Pico / RP2040 | `rp2040:rp2040:rpipico`, `rp2040:rp2040:rpipicow`, other RP2040 boards from the cores |
+| ESP32 (Arduino sketches) | `esp32:esp32:esp32`, `esp32:esp32:esp32c3`, `esp32:esp32:esp32s3` |
+
+The ESP32 core supports **Arduino C++ sketches** through `arduino-cli`. The pure C **ESP-IDF** compiler stack (`IDF_PATH`) is not inside the executable; `espidf_compiler.available` stays `false` unless you install ESP-IDF yourself.
+
+## How the bundled toolchains work
+
+`packaging/build_toolchains.py` downloads `arduino-cli` and installs the three cores into a staging folder, trims debuggers and unused ESP32 chip libraries, writes `manifest.json` and zips everything to `runtime/toolchains/toolchains.zip`.
+
+`packaging/velxio.spec` adds that zip to the executable. At runtime `backend/app/local/toolchains.py`:
+
+1. finds the archive inside the bundle,
+2. extracts it once to `<data_dir>/tools/toolchains` (with a progress message),
+3. sets `ARDUINO_DIRECTORIES_DATA`, `ARDUINO_DIRECTORIES_DOWNLOADS`, `ARDUINO_DIRECTORIES_USER` and `ARDUINO_CLI_BIN`,
+4. prepends the `arduino-cli` folder to `PATH`.
+
+If you already set those variables, your values win. `velxio status` shows what is bundled and what is extracted, without extracting anything.
+
+## Build from source
+
+Requirements: Node.js 20 or 22 (npm 11 recommended), Python 3.11, and about 12 GB free disk for the toolchain build.
 
 **Windows (PowerShell), output `dist\velxio.exe`:**
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\build-exe.ps1
-# then: .\dist\velxio.exe serve --headless --port 3080
+# optional switches: -SkipFrontend -SkipInstall -SkipToolchains
 ```
 
-**Linux (this is what was built and smoke-tested here), output `dist/velxio`:**
+**Linux, output `dist/velxio`:**
 
 ```bash
 ./build-exe.sh
-# or: make build-linux
+# optional switches: --skip-frontend --skip-install --skip-toolchains
 ```
 
-**GitHub Actions:** `.github/workflows/build-windows.yml` runs on `workflow_dispatch` and `v*` tags. It builds the frontend, runs PyInstaller and uploads the artifact named `velxio.exe`.
+Both scripts build the frontend with `VITE_LOCAL_BUILD=true`, build or reuse `runtime/toolchains/toolchains.zip`, install the Python requirements and run PyInstaller.
 
-**Tests:**
+To build only the toolchain archive:
 
 ```bash
-cd backend && .venv/bin/python -m pytest tests/test_local -q
-cd frontend && npx vitest run src/__tests__/gated-sensors.test.ts src/__tests__/local-unlock.test.ts
+python packaging/build_toolchains.py --out runtime/toolchains/toolchains.zip
+# --cores arduino:avr,rp2040:rp2040,esp32:esp32  (default: all three)
 ```
 
-**Footprint (measured on the Linux build):** `dist/velxio` is **95 MB** (single file, PyInstaller onefile). Idle server process (API + frontend + SQLite) uses about **4.5 MB RSS** as reported by `ps`. The Windows `.exe` is built from the same spec by CI; it was not built or run inside this Linux sandbox, so its exact size is not measured here (expected in the same ~90–110 MB range).
+The archive holds binaries for the operating system that built it. Build the Windows archive on Windows.
 
-### Run
+## GitHub Actions
 
-```
-velxio.exe                                   # same as: velxio.exe serve (opens http://127.0.0.1:3080/editor)
-velxio.exe serve [--headless] [--host 127.0.0.1] [--port 3080] [--no-browser]
-velxio.exe status                            # runtime status and data paths
-velxio.exe adapters                          # optional hardware adapter availability
-velxio.exe datasheet list [--query TEXT]
-velxio.exe datasheet fetch <id> | --components pro-bme280,pro-scd41 | --all [--force]
-velxio.exe datasheet verify
-velxio.exe bom components.json [-o bom.csv]
-velxio.exe compile sketch.ino [--board arduino:avr:uno] [-o out]
-velxio.exe mcp                               # MCP server on stdio
-```
-
-Data location: `%LOCALAPPDATA%\velxio` on Windows, `~/.local/share/velxio` on Linux, `~/Library/Application Support/velxio` on macOS. Override with `VELXIO_DATA_DIR`. SQLite (WAL mode) lives at `<data>/velxio.db` with tables `projects`, `settings`, `custom_libraries`, `custom_chips`, `datasheets`, `serial_logs`. There is one local user, no login, no project size cap, and `.vlx` export/import still works.
-
-The floating **Local** button in the editor opens the local panel: Status, Projects (save/open/delete in SQLite), Datasheets (search/download/verify/open PDF), Libraries (upload Arduino `.zip`), Chips, AI (provider, base URL, model, API key), Exports (BOM CSV, schematic SVG/PNG).
-
-### Sensor fidelity matrix
-
-All 91 component ads and 17 board ads are registered as real entries under their original ids. Categories:
-
-| Level | Parts | What is modeled |
-| --- | --- | --- |
-| **Register / protocol level** | BME280, BME680/688 (`pro-bme688`), SCD41, BH1750, INA219, INA226, MAX30102, MCP4725, MCP23017, 24LC256, 24C01, MAX6675, MAX31856, MAX31865, MCP3008, RC522, DS18B20 | Real register maps, command/address framing (I2C, SPI, 1-Wire ROM/function commands), datasheet conversion formulas where practical, calibration blocks, status/fault bits, deterministic PRNG noise (seed fixed) and fault injection (`stuck-at-zero`, `stuck-at-max`, `nack`, `bad-crc`, `open-circuit`, `short-circuit`, `saturated`, `disconnected`). DS18B20 also plugs into the Pi bridge 1-Wire master. |
-| **Behavioural analog / digital** | pH-4502C, Gravity industrial pH, soil moisture, MQ-7 CO, AD8232 ECG, line tracker, YF-S201 / YF-S402C, URM09 / URM37 | Library-style transfer curves (soil 1.2–3.0 V, pH 2.5 V at 7, MQ-7 log curve), PQRST ECG waveform, flow pulse frequency 7.5 Hz per L/min, ultrasonic echo 58 us/cm, line tracker LOW on black. Driven by properties and sensor updates. |
-| **Structural / placeholder** | Remaining gated displays, audio, radio, AI-vision and voice parts (e.g. ST7735, ILI9341 touch, MAX7219, NRF24L01, SIM800L, HuskyLens, C4001, m5stack chain displays, etc.) | Real catalogue entries with artwork, pins, properties and attach hook, but no full display/radio engine. |
-
-Notes:
-- BME280 compensation uses the datasheet temperature/pressure formulas. Humidity uses a simplified monotonic linear transfer (0x4000 = 0 %RH, 0xE000 = 100 %RH) so raw ADC words invert cleanly; it is not the full Bosch floating-point humidity polynomial.
-- MCP3008 uses the standard two-byte command framing (`0x01`, then SGL/DIFF bit 7 + channel bits 6..4).
-- MAX31865 uses Callendar-Van Dusen and its inverse; MAX31856/MAX6675 follow their frame layouts and fault status bits.
-- Partner boards (17) are registered as boards with artwork, a generic 18-pin header (`3V3, GND, 5V, EN, IO0..IO13`), pin-number parsing, ESP32/Pi routing hints and `supportsMicroPython`. Board engines are not bundled.
-- Gated parts open in the picker with their original SVGs and no PRO badge. `ProBadge`, `pro_only` gating and online-editor ad cards are suppressed when `VITE_LOCAL_BUILD=true`.
-
-### Datasheet downloader
-
-- Built-in manifest `backend/app/local/datasheets_manifest.json`: **44 documents** (MCUs, modules, gated sensors) with official vendor URLs, optional mirrors, SHA-256 where pinned, and `component_ids` including `pro-*` ids.
-- Extra or override documents: `<data>/datasheets/manifest.local.json` (`{"documents":[...]}`), merged over the built-in list.
-- Mirror override: setting `datasheet_mirror` (SQLite setting) is tried before the official URL; `manifest.local.json` may add `mirrors`. `file://` URLs work, which is also how the tests run fully offline.
-- Fetch verifies the pinned SHA-256 when present, records the observed SHA-256 otherwise, writes to `<data>/datasheets/<filename>`, and updates the `datasheets` table. A checksum mismatch fails with `checksum mismatch` and is not cached. A cached file with a valid hash is reused offline without network access.
-- `verify` re-hashes cached files and marks corrupt entries.
-- UI: Local panel → Datasheets (search, download, "Fetch for canvas parts", open PDF). API: `/api/local/datasheets*`. CLI: `velxio datasheet list|fetch|verify`.
-- In this sandbox, live vendor downloads were not tested (no vendor network access); the fetch, mirror, checksum, failure and offline-reuse paths are covered by tests using local `file://` documents.
-
-### AI (BYOK) and MCP
-
-- Settings stored in SQLite: `ai_provider` (`openai-compatible` or `ollama`), `ai_base_url` (default `http://localhost:11434/v1`, Ollama default needs no cloud key), `ai_model` (default `llama3.1`), `ai_api_key` (masked in GET, kept when sent blank). No cloud key is required by default.
-- Endpoints: `/api/local/ai/status`, `/api/local/ai/models`, `/api/local/ai/chat`. Errors from the provider are returned as clear messages.
-- MCP: the existing FastMCP server now also registers local tools (projects, datasheets, adapters, BOM, status). Run with `velxio mcp` over stdio. 24 tools are listed in this build.
-
-### Assumptions
-
-1. Single-user local mode; no accounts, no cloud sync, no multi-tenant isolation. GitHub PAT storage is a settings field only (no push implemented).
-2. The backend stays Python/FastAPI and is packaged by PyInstaller as one file with an internal extraction dir (onefile). The SQLite database and caches live in the user data dir, not in the extraction dir.
-3. "Unlocked" means the gates, ads and PRO badges are removed, and gated parts are real catalogue entries with the fidelity described above. It does NOT include closed-source emulator binaries: ESP32 QEMU libraries, STM32, and Raspberry Pi QEMU images stay optional and user-supplied.
-4. Missing hardware engines return a clear `adapter_missing` / "not installed" message, not a paywall prompt. Licence-gated upstream endpoints are not bypassed.
-5. Partner boards are registered with a generic header; exact board pinouts and onboard peripherals require an adapter or an overlay package.
-6. Datasheet manifest URLs are official vendor locations; URLs and hashes can be overridden or mirrored, and no vendor PDF is redistributed in the repository.
-7. BOM export uses the existing backend CSV format (`Designators, Quantity, Component ID, Name, Category, Value, Properties`); the Local panel uses the backend when reachable and falls back to a client-side CSV.
-
-### Adapter hooks
-
-- Adapter files live in `<data>/adapters/` (or `VELXIO_ADAPTERS_DIR`): `qemu/` (`libqemu-xtensa`, `libqemu-riscv32`, ESP32 ROMs), `stm32/` (`libqemu-arm`), `pi/` (`qemu-system-aarch64`, boot images). See `runtime/adapters/README.md` and `manifest.example.json`.
-- Optional Python packages `app.pro_boards` / `app.pro` are detected at startup if installed into the backend environment.
-- Hooks: WS simulation handler (`app.local.adapters.install_ws_handler`) answers STM32/Pi messages with `adapter_missing` when no adapter is present; `board_access.PRO_BOARD_MESSAGE` is replaced at startup; ESP32 start checks the backend libraries; datasheet mirror via `manifest.local.json` / `datasheet_mirror`.
-- Environment variables: `VELXIO_DATA_DIR`, `VELXIO_ADAPTERS_DIR`, `VELXIO_DB_PATH`, `VELXIO_DATASHEET_CACHE`, `VELXIO_FRONTEND_DIST`, `VELXIO_QEMU_PATH`, `QEMU_ESP32_LIB`, `QEMU_RISCV32_LIB`.
-
-### Known limits of this delivery
-
-- The Windows `.exe` was not built or run in this Linux sandbox. It is produced by `build-exe.ps1` or the `build-windows` workflow. The Linux single-file binary was built and smoke-tested (status, datasheet list, `serve --headless`, SPA route `/editor`, `/api/local/status`, project create, BOM export).
-- The frontend UI itself (Local panel, picker without PRO badges, part placement and simulation in the browser) was not visually tested in a browser here; it was covered by build, TypeScript check of the new files and unit tests.
-- The repo has pre-existing TypeScript errors in unrelated test files and in the OSS `@pro` stub imports in `main.tsx`; the new local files typecheck clean. The production build (`npm run build:docker`) succeeds.
-- Do not commit `dist/`, `build/` or `backend/.venv`.
-
-## Support the Project
-
-Velxio is free and open-source. Building and maintaining a full multi-board emulator takes a lot of time — if it saves you time or you enjoy the project, sponsoring me directly helps keep development going.
-
-| Platform | Link |
+| Workflow | What it does |
 | --- | --- |
-| **GitHub Sponsors** (preferred) | [github.com/sponsors/davidmonterocrespo24](https://github.com/sponsors/davidmonterocrespo24) |
-| **PayPal** | [paypal.me/odoonext](https://paypal.me/odoonext) |
+| `build-windows.yml` | Builds the frontend, the toolchain archive and `velxio.exe`. Smoke-tests `status`, compiles a sketch for Uno, Pico and ESP32 with the bundled compilers, starts the exe headless, checks `/api/local/status` and `/editor`, and uploads the `velxio.exe` artifact. |
+| `Backend Unit Tests` (`backend-unit-tests.yml`) | Runs upstream unit tests (`test/backend/unit/`) and the fork's local runtime tests (`backend/tests/test_local/`). |
+| `Screenshots` (`screenshots.yml`) | Starts the app, captures `docs/screenshots/*.png` with Playwright, uploads the artifact and commits the images with `[skip ci]`. |
+| `Release` (`release.yml`) | Runs when a check workflow completes on `main`, or by hand (`workflow_dispatch`). When every check for the commit passed, it downloads `velxio.exe` from that commit's `build-windows` run, bumps the patch version (`v3.0.6` → `v3.0.7`), tags the commit and publishes a GitHub release with the exe attached. |
 
-Your support helps cover server costs, library maintenance, and frees up time to add new boards, components, and features. Thank you!
+The first release (`v3.0.7`) was created by hand with `workflow_dispatch`. After that, every green `main` commit creates the next release automatically.
 
----
+## Limitations
 
-## Hardware Partners
+- The toolchain archive is about 2.5–3 GB; the executable is about the same size. First start needs time and disk space to extract it.
+- Only compilers for the host system are bundled (Windows binaries in `velxio.exe`).
+- ESP-IDF C projects and the QEMU-based Raspberry Pi Linux emulation still need their own external files; they are not part of the bundle.
+- The exe is unsigned. Windows SmartScreen may ask for confirmation the first time.
+- The bundled cores are pinned at the versions in `manifest.json` (`arduino:avr 1.8.8`, `rp2040:rp2040 6.5.0`, `esp32:esp32 4.0.0`, `arduino-cli 1.6.1`).
 
-These companies have supported Velxio and provided their hardware so their components can be emulated accurately:
+## Modified and added files (AGPLv3 notice)
 
-<p align="center">
-  <a href="https://www.dfrobot.com/?tracking=rzqVux"><img src="docs/partners/dfrobot.png" alt="DFRobot" width="150"></a>&nbsp;
-  <a href="https://www.espressif.com/"><img src="docs/partners/espressif.png" alt="Espressif" width="150"></a>&nbsp;
-  <a href="https://shop.m5stack.com/?ref=ehphcrsn"><img src="docs/partners/m5stack.png" alt="M5Stack" width="150"></a>&nbsp;
-  <a href="https://www.seeedstudio.com/"><img src="docs/partners/seeed-studio.png" alt="Seeed Studio" width="150"></a>&nbsp;
-  <a href="https://pimoroni.com/"><img src="docs/partners/pimoroni.png" alt="Pimoroni" width="150"></a>
-</p>
+This fork changes the upstream project. The main additions and changes are:
 
-<sub>The DFRobot and M5Stack links above are affiliate links: a purchase made through them earns Velxio a small commission at no extra cost to you, and it helps pay for the hosted instance. The simulator itself is AGPL and free either way.</sub>
+- `backend/app/local/*` — local runtime (SQLite store, datasheet cache, AI proxy, adapters, web sockets hook, MCP tools, CLI, `toolchains.py`).
+- `backend/app/main.py`, `backend/app/api/routes/simulation.py`, `backend/app/mcp/server.py` — local hooks.
+- `frontend/src/localOverlay/*`, `frontend/src/lib/localCatalog.ts`, `frontend/src/services/localService.ts`, `frontend/src/utils/localExports.ts`, `frontend/src/components/velxio-components/LocalPartElement.ts`, `frontend/src/main.tsx`, `frontend/src/App.tsx`, `frontend/src/components/ComponentPickerModal.tsx` — unlock overlay and local panel.
+- `packaging/velxio.spec`, `packaging/build_toolchains.py`, `build-exe.ps1`, `build-exe.sh` — single-file build and toolchain bundling.
+- `scripts/capture-screenshots.cjs`, `docs/screenshots/*`, `.github/workflows/build-windows.yml`, `.github/workflows/backend-unit-tests.yml`, `.github/workflows/screenshots.yml`, `.github/workflows/release.yml`.
+- `backend/tests/test_local/*` — tests for the local runtime and toolchains.
 
-Their hardware is in the catalog today: the M5Stack Cardputer and Core, the Pimoroni Badger 2350 and Galactic Unicorn, the Seeed Studio XIAO family and Grove modules, the DFRobot UNIHIKER and Gravity sensors, and the whole Espressif ESP32 line up to the ESP32-C6. Of these, the M5Stack, Pimoroni and DFRobot boards, the Seeed XIAO Sense, C6 and RP2040, and the ESP32-C6 DevKit are only available online at velxio.dev; the self-hosted image ships the Arduino, Raspberry Pi Pico and ESP32 families (see [Supported Boards](#supported-boards)).
+All modified files remain under the GNU Affero General Public License v3.0. See [LICENSE](LICENSE) and [THIRD_PARTY.md](docs/THIRD_PARTY.md) for details.
 
----
+## Credits
 
-## Try it now
-
-**[https://velxio.dev](https://velxio.dev)** — no installation needed. Open the editor, write your sketch, and simulate directly in the browser.
-
-To self-host with Docker (single command):
-
-```bash
-docker run -d \
-  --name velxio \
-  -p 3080:80 \
-  -v velxio-data:/app/data \
-  -v velxio-arduino-libs:/root/.arduino15 \
-  -v velxio-arduino-user-libs:/root/Arduino \
-  -v velxio-ccache:/var/cache/ccache \
-  -v velxio-build:/var/lib/velxio-build \
-  ghcr.io/davidmonterocrespo24/velxio:master
-```
-
-Then open <http://localhost:3080>. Tail logs any time with
-`docker logs -f velxio`.
-
-**Browsers.** Velxio runs in the page, with no plugin: the simulators are
-WebAssembly and JavaScript, so it needs a current browser with WebAssembly
-and Web Workers (Chrome, Edge, Firefox, Safari). The automated browser tests
-run in Chromium, so Chrome and Edge are the tested ones; please report
-anything that breaks in Firefox or Safari. Flashing a real board from the
-browser uses Web Serial, which only desktop Chrome, Edge and Opera have; in
-other browsers that option is not offered.
-
-**Tablets and phones.** Under 768 px wide the editor switches to Code and
-Circuit tabs, and the canvas takes touch: one finger pans, drags a part or
-draws a wire from a pin, two fingers pinch to zoom. A keyboard still helps
-for writing code.
-
-> The self-hosted image runs the Arduino, Raspberry Pi Pico and ESP32
-> families. STM32, Raspberry Pi Linux, the ESP32-C6 and the partner boards
-> are only available online at velxio.dev.
-
-The named volumes are what make compile times reasonable on subsequent
-runs — without them, every container restart wipes the ESP-IDF build
-cache and the first compile after each restart takes 5-7 minutes
-instead of 5-30 seconds.
-
----
-
-## Screenshots
-
-<p align="center"><img src="docs/img/screens/weather-station.gif" width="520" alt="ESP32 weather station driving an ILI9341 TFT"></p>
-
-ESP32 weather station — a BMP280 over I2C, a DHT22 on a GPIO and an ILI9341 TFT over SPI wired on the canvas, three buses working at once while the display updates live.
-
-![ESP32 Blink running with the Serial Monitor open](docs/img/screens/editor-esp32-blink.png)
-
-The editor: Monaco on the left, the circuit canvas on the right, compiler output and Serial Monitor at the bottom. Here an ESP32 DevKit blinks an external LED and prints over UART.
-
-![Component picker with boards and modules](docs/img/screens/component-picker.png)
-
-Component picker — every board and module with a live preview, search and category filters. The catalog is over 150 parts: displays, sensors, motors, logic ICs, analog parts, breadboards and branded modules.
-
-![Examples gallery](docs/img/screens/examples-gallery.png)
-
-Examples gallery — more than 400 ready-to-run projects filtered by board, difficulty and topic, including the [100 Days 100 IoT Projects](https://github.com/velxio/100_Days_100_IoT_Projects) collection.
-
-![MicroPython on ESP32 with the REPL](docs/img/screens/micropython.png)
-
-MicroPython — the same ESP32, now running `main.py`, with the REPL in the terminal panel. ESP32 boards also accept pure ESP-IDF projects.
-
-![ESP32 WiFi with MQTT publish/subscribe](docs/img/screens/esp32-wifi-mqtt.png)
-
-Emulated WiFi — the ESP32 joins the virtual access point, gets an IP and round-trips messages through a public MQTT broker.
-
-![Oscilloscope tracing a GPIO](docs/img/screens/oscilloscope.png)
-
-Instruments — oscilloscope channels on any pin, plus a SPICE-based electrical layer that shows currents, voltages and shorts on the wires you draw.
-
-![Custom chip editor](docs/img/screens/custom-chip.png)
-
-Custom chips — write your own IC in C, compile it to WebAssembly and drop it on the canvas next to the boards.
-
----
-
-## Supported Boards
-
-<table>
-<tr>
-  <td align="center"><img src="docs/img/boards/arduino-uno.png" width="120" alt="Arduino Uno"/><br/><b>Arduino Uno</b></td>
-  <td align="center"><img src="docs/img/boards/arduino-nano.png" width="120" alt="Arduino Nano"/><br/><b>Arduino Nano</b></td>
-  <td align="center"><img src="docs/img/boards/arduino-mega.png" width="120" alt="Arduino Mega 2560"/><br/><b>Arduino Mega 2560</b></td>
-  <td align="center"><img src="docs/img/boards/attiny85.png" width="120" alt="ATtiny85"/><br/><b>ATtiny85</b></td>
-  <td align="center"><img src="docs/img/boards/raspberry-pi-3.png" width="120" alt="Raspberry Pi 3"/><br/><b>Raspberry Pi 3</b></td>
-  <td align="center"><img src="docs/img/boards/raspberry-pi-5.png" width="120" alt="Raspberry Pi 5"/><br/><b>Raspberry Pi 5</b></td>
-</tr>
-<tr>
-  <td align="center"><img src="docs/img/boards/raspberry-pi-pico.png" width="70" alt="Raspberry Pi Pico"/><br/><b>Raspberry Pi Pico</b></td>
-  <td align="center"><img src="docs/img/boards/pi-pico-w.png" width="70" alt="Raspberry Pi Pico W"/><br/><b>Raspberry Pi Pico W</b></td>
-  <td align="center"><img src="docs/img/boards/esp32.png" width="80" alt="ESP32 DevKit V1"/><br/><b>ESP32 DevKit V1</b></td>
-  <td align="center"><img src="docs/img/boards/esp32-s3.png" width="70" alt="ESP32-S3"/><br/><b>ESP32-S3</b></td>
-  <td align="center"><img src="docs/img/boards/esp32-c3.png" width="80" alt="ESP32-C3"/><br/><b>ESP32-C3</b></td>
-  <td align="center"><img src="docs/img/boards/esp32-cam.png" width="80" alt="ESP32-CAM"/><br/><b>ESP32-CAM</b></td>
-</tr>
-<tr>
-  <td align="center"><img src="docs/img/boards/xiao-esp32-s3.png" width="90" alt="XIAO ESP32-S3"/><br/><b>XIAO ESP32-S3</b></td>
-  <td align="center"><img src="docs/img/boards/xiao-esp32-c3.png" width="90" alt="XIAO ESP32-C3"/><br/><b>XIAO ESP32-C3</b></td>
-  <td align="center"><img src="docs/img/boards/arduino-nano-esp32.png" width="120" alt="Arduino Nano ESP32"/><br/><b>Arduino Nano ESP32</b></td>
-  <td align="center"><img src="docs/img/boards/stm32-bluepill.png" width="70" alt="STM32 Blue Pill"/><br/><b>STM32 Blue Pill</b></td>
-  <td align="center"><img src="docs/img/boards/stm32-blackpill.png" width="70" alt="STM32 Black Pill"/><br/><b>STM32 Black Pill</b></td>
-  <td align="center"><img src="docs/img/boards/stm32-f4-discovery.png" width="90" alt="STM32F4 Discovery"/><br/><b>STM32F4 Discovery</b></td>
-</tr>
-<tr>
-  <td align="center"><img src="docs/img/boards/cardputer-adv.png" width="120" alt="M5 Cardputer ADV"/><br/><b>M5 Cardputer ADV</b></td>
-  <td align="center"><img src="docs/img/boards/m5stack-core.png" width="110" alt="M5Stack Core"/><br/><b>M5Stack Core</b></td>
-  <td align="center"><img src="docs/img/boards/badger-2350.png" width="120" alt="Pimoroni Badger 2350"/><br/><b>Pimoroni Badger 2350</b></td>
-  <td align="center"><img src="docs/img/boards/xiao-esp32s3-sense.png" width="90" alt="XIAO ESP32S3 Sense"/><br/><b>XIAO ESP32S3 Sense</b></td>
-  <td align="center"><img src="docs/img/boards/esp32-c6.png" width="70" alt="ESP32-C6 DevKit"/><br/><b>ESP32-C6 DevKit</b></td>
-  <td align="center"><img src="docs/img/boards/unihiker-m10.png" width="90" alt="DFRobot UNIHIKER M10"/><br/><b>DFRobot UNIHIKER M10</b></td>
-</tr>
-</table>
-
-Boards run in one of two places. **Browser boards** (AVR, RP2040) are emulated entirely in the page with avr8js and rp2040js — nothing leaves your machine. **Server boards** (ESP32 family, STM32, Raspberry Pi Linux) boot a real QEMU machine on the backend and stream GPIO and serial to the canvas. Both feel the same: press Play.
-
-| Family | Boards | Languages | Where it runs |
-| --- | --- | --- | --- |
-| **Arduino / AVR** | Uno, Nano, Mega 2560, ATtiny85 | Arduino C++ | Browser — self-hosted and velxio.dev |
-| **Raspberry Pi Pico** | Pico, Pico W | Arduino C++, MicroPython | Browser — self-hosted and velxio.dev |
-| **ESP32** | ESP32 DevKit V1, DevKit-C V4, ESP32-CAM, Wemos Lolin32 Lite | Arduino C++, MicroPython, ESP-IDF | Self-hosted (QEMU) and velxio.dev |
-| **ESP32-S3** | ESP32-S3 DevKit, XIAO ESP32-S3, Arduino Nano ESP32 | Arduino C++, MicroPython, ESP-IDF | Self-hosted (QEMU) and velxio.dev |
-| **ESP32-C3** | ESP32-C3 DevKit, XIAO ESP32-C3, ESP32-C3 SuperMini | Arduino C++, MicroPython, ESP-IDF | Self-hosted (QEMU) and velxio.dev |
-| **STM32** | Blue Pill (F103C8 / F103CB), Black Pill (F411CE / F401CE), STM32F4 Discovery, Olimex STM32-H405, Netduino 2 / Plus 2 | Arduino C++ | Online only: velxio.dev (paid plan) or Velxio Desktop, not in the self-hosted image |
-| **Raspberry Pi (Linux)** | Zero, 1B+, 2B, 3B, 4B, 5 — boot a real Linux and run Python in a full terminal | Python | Online only: velxio.dev (paid plan) or Velxio Desktop, not in the self-hosted image |
-| **Branded boards** | M5Stack Cardputer ADV and Core, Pimoroni Badger 2350, Galactic Unicorn and Pico Plus 2 W, Seeed XIAO ESP32S3 Sense, XIAO ESP32C6 and XIAO RP2040, Espressif ESP32-C6 DevKit, DFRobot UNIHIKER M10 | Arduino C++, MicroPython, ESP-IDF | Online only: velxio.dev (free plan; UNIHIKER needs a paid plan), not in the self-hosted image |
-
-The self-hosted image runs the first five families out of the box. Everything else is only available online at velxio.dev: STM32 and Raspberry Pi Linux need licensed emulator binaries and multi-GB boot images (they also run in Velxio Desktop with a paid plan), and the branded boards boot their factory firmware (the M5 launcher, BadgeOS) from the hosted catalog. The OSS picker shows these boards as links to the online editor. The full list with pinouts, languages and quirks is in the [boards reference](https://velxio.dev/docs/boards/overview/).
-
----
-
-## Features
-
-### Code Editing
-
-- **Monaco Editor** — Full C++ / Python editor with syntax highlighting, autocomplete, minimap, and dark theme
-- **Multi-file workspace** — create, rename, delete, and switch between multiple `.ino` / `.h` / `.cpp` / `.py` files
-- **Arduino compilation** via `arduino-cli` backend — compile sketches to `.hex` / `.bin` files
-- **Compile / Run / Stop / Reset** toolbar buttons with status messages
-- **Compilation console** — resizable output panel showing full compiler output, warnings, and errors
-
-### Multi-Board Simulation
-
-#### AVR8 (Arduino Uno / Nano / Mega / ATtiny85)
-
-- **Real ATmega328p / ATmega2560 / ATtiny85 emulation** at native clock speed via avr8js
-- **Full GPIO** — PORTB, PORTC, PORTD (Uno/Nano/Mega); all ATtiny85 ports (PB0–PB5)
-- **Timer0/Timer1/Timer2** — `millis()`, `delay()`, PWM via `analogWrite()`
-- **USART** — full transmit and receive, auto baud-rate detection
-- **ADC** — `analogRead()`, voltage injection from potentiometers on canvas
-- **SPI** — hardware SPI peripheral (ILI9341, SD card, etc.)
-- **I2C (TWI)** — hardware I2C with virtual device bus
-- **ATtiny85** — all 6 I/O pins, USI (Wire), Timer0/Timer1, 10-bit ADC; uses `AttinyCore`
-- ~60 FPS simulation loop via `requestAnimationFrame`
-
-#### RP2040 (Raspberry Pi Pico / Pico W)
-
-- **Real RP2040 emulation** at 133 MHz via rp2040js — ARM Cortex-M0+
-- **All 30 GPIO pins** — input/output, event listeners, pin state injection
-- **UART0 + UART1** — serial output in Serial Monitor; Serial input from UI
-- **ADC** — 12-bit on GPIO 26–29 (A0–A3) + internal temperature sensor (ch4)
-- **I2C0 + I2C1** — master mode with virtual device bus (DS1307, TMP102, EEPROM)
-- **SPI0 + SPI1** — loopback default; custom handler supported
-- **PWM** — available on any GPIO pin
-- **WFI optimization** — `delay()` skips ahead in simulation time instead of busy-waiting
-- **Oscilloscope** — GPIO transition timestamps at ~8 ns resolution
-- Compiled with the [earlephilhower arduino-pico](https://github.com/earlephilhower/arduino-pico) core
-
-See [docs/RP2040_EMULATION.md](docs/RP2040_EMULATION.md) for full technical details.
-
-#### ESP32, STM32 and Raspberry Pi Linux
-
-The ESP32 family (Xtensa and RISC-V), the STM32 family and the Raspberry Pi Linux boards run on QEMU-based backends with the same canvas, Serial Monitor and instruments as the browser boards. Their setup, peripherals and quirks are covered board by board in the [documentation](https://velxio.dev/docs/boards/overview/); the technical notes for the QEMU bridges live in [docs/ESP32_EMULATION.md](docs/ESP32_EMULATION.md), [docs/RISCV_EMULATION.md](docs/RISCV_EMULATION.md) and [docs/RASPBERRYPI3_EMULATION.md](docs/RASPBERRYPI3_EMULATION.md).
-
-### Example Projects
-
-- Hundreds of ready-to-run examples in the gallery (400+ on velxio.dev), filtered by board, difficulty and topic — from Blink and Traffic Light to TFT dashboards, e-paper displays, MQTT over emulated WiFi and Pi + Arduino serial links
-- The [100 Days 100 IoT Projects](https://github.com/velxio/100_Days_100_IoT_Projects) collection, imported as runnable projects
-- One-click loading into the editor
-
----
-
-## Self-Hosting
-
-Pick the install path that matches your appetite for setup. **All three
-work out-of-the-box without an `.env` file** — defaults are picked
-automatically.
-
-| Path | Boards available | Build time | Best for |
-| --- | --- | --- | --- |
-| **A. Docker (prebuilt image)** | AVR, RP2040 and the whole **ESP32** family (Xtensa + RISC-V) | ~30 s download | Just want it running |
-| **B. Docker Compose (build from source)** | Same as A | ~10–15 min first build | Want to modify the code |
-| **C. Manual install** | Browser-only boards (AVR, RP2040) | ~5 min | Frontend / backend dev |
-
-> ESP32 emulation relies on QEMU `.so` libraries that ship inside the
-> Docker image. Manual installs get the browser-side boards out of the
-> box — **for ESP32 you'll want Docker** (or follow
-> [docs/ESP32_EMULATION.md](docs/ESP32_EMULATION.md) to wire up the QEMU
-> binaries by hand). STM32, Raspberry Pi Linux, the ESP32-C6 and the
-> partner boards are only available online at velxio.dev (STM32 and Pi
-> also in Velxio Desktop with a paid plan); the self-hosted image does
-> not ship them.
-
----
-
-### Option A: Docker (prebuilt image)
-
-```bash
-docker run -d \
-  --name velxio \
-  -p 3080:80 \
-  -v velxio-data:/app/data \
-  -v velxio-arduino-libs:/root/.arduino15 \
-  -v velxio-arduino-user-libs:/root/Arduino \
-  -v velxio-ccache:/var/cache/ccache \
-  -v velxio-build:/var/lib/velxio-build \
-  ghcr.io/davidmonterocrespo24/velxio:master
-```
-
-Open <http://localhost:3080>.
-
-The five named volumes persist:
-
-- `velxio-data` → `/app/data`: SQLite DB, project sketch files, auto-generated `SECRET_KEY`
-- `velxio-arduino-libs` → `/root/.arduino15`: arduino-cli config + installed
-  cores (saves a 5–10 min reinstall on every container restart)
-- `velxio-arduino-user-libs` → `/root/Arduino`: Library Manager-installed
-  Arduino libraries (e.g. Adafruit_BMP280, DHT, GFX). Without this,
-  every container restart re-downloads them on next compile.
-- `velxio-ccache` → `/var/cache/ccache`: ccache C/C++ object cache for
-  ESP-IDF compiles. Empty on first compile, populated as you go;
-  subsequent compiles hit the cache and finish in seconds instead of
-  minutes.
-- `velxio-build` → `/var/lib/velxio-build`: persistent ESP-IDF build dir
-  (one subdir per target — esp32, esp32c3, esp32s3). Lets ninja's
-  incremental build skip everything that hasn't changed; a re-compile
-  of an unchanged sketch finishes in 2-5 seconds.
-
-If you skip the volume flags, the Dockerfile declares all five paths as
-`VOLUME`, so docker creates anonymous volumes and the caches still
-survive container restarts (just harder to inspect/back up than named
-ones). Only `docker rm -v` or `docker volume prune` would wipe them.
-
----
-
-### Option B: Docker Compose (build from source)
-
-```bash
-git clone https://github.com/davidmonterocrespo24/velxio.git
-cd velxio
-docker compose up -d --build
-```
-
-First build takes ~10–15 minutes (downloads ESP-IDF, builds the frontend).
-Subsequent builds are cached and take ~1 min.
-
-Then open <http://localhost:3080>. The container generates a random
-`SECRET_KEY` on first boot and persists it in `./data/`, so **no `.env` is
-required** to get going.
-
-#### Optional: customize environment
-
-The OSS image has almost no configuration — there's no database, no auth,
-no third-party integrations. Create `backend/.env` only if you want to
-change the CORS origin used during local development.
-
-| Variable | Default | Description |
-| --- | --- | --- |
-| `FRONTEND_URL` | `http://localhost:5173` | Origin allowed by CORS for local Vite dev |
-| `VELXIO_NEWS` | `on` | Product news: the backend fetches release notes and product news from velxio.dev's public feed (cached ~6h, anonymous, no identifiers sent) and the editor shows each item once as a "What's New" modal. Posts may embed remote media (screenshots, GIFs, YouTube previews) which the viewer's browser loads directly from the hosting site; video players only load after an explicit click. Set to `off` to disable entirely; an offline host degrades to no news automatically. |
-
-> **Deploying behind a reverse proxy?** The container listens on plain HTTP
-> on port 80 and accepts any `Host` header — no `server_name` whitelist.
-
-> **Running velxio.dev itself?** Production-only configuration (host nginx
-> + HTTPS, backups, pinned upstream commit) lives in its own repo:
-> [github.com/velxio/velxio-prod](https://github.com/velxio/velxio-prod).
-
----
-
-### Option C: Manual Setup (frontend + backend separately)
-
-**Prerequisites:** Node.js 18+, Python 3.12+, arduino-cli
-
-```bash
-git clone https://github.com/davidmonterocrespo24/velxio.git
-cd velxio
-```
-
-> No `--recurse-submodules` needed. `@wokwi/elements`, `avr8js` and
-> `rp2040js` come from the npm registry. Board SVGs live in
-> `frontend/public/boards/`. The folders under `third-party/` are
-> reference-only — you only need to clone wokwi-elements if you're adding
-> a new component to the catalog (the metadata generator scans its `src/`).
-
-```bash
-# Terminal 1 — backend
-cd backend
-python -m venv venv
-source venv/bin/activate          # Windows: venv\Scripts\activate
-pip install -r requirements.txt
-uvicorn app.main:app --reload --port 8001
-```
-
-```bash
-# Terminal 2 — frontend
-cd frontend
-npm install
-npm run dev
-```
-
-Open <http://localhost:5173>.
-
-**arduino-cli setup (first time):**
-
-```bash
-arduino-cli core update-index
-arduino-cli core install arduino:avr
-
-# For Raspberry Pi Pico / Pico W:
-arduino-cli config add board_manager.additional_urls \
-  https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json
-arduino-cli core install rp2040:rp2040
-
-# For ATtiny85:
-arduino-cli config add board_manager.additional_urls \
-  http://drazzy.com/package_drazzy.com_index.json
-arduino-cli core install ATTinyCore:avr
-```
-
-> ESP32 (Xtensa / RISC-V) compilation in a manual install requires ESP-IDF
-> v5.5.4 plus the arduino-esp32 3.3.10 core installed locally, the same pair
-> velxio.dev builds with. The Docker image bundles both — for manual installs
-> see [docs/ESP32_EMULATION.md](docs/ESP32_EMULATION.md). If you only need
-> AVR / RP2040 boards you can skip ESP-IDF entirely.
-
----
-
-## Documentation
-
-The user documentation lives at **[velxio.dev/docs](https://velxio.dev/docs/)** — getting started, every board and part, the circuit editor, programming in Arduino / MicroPython / ESP-IDF, WiFi and IoT, instruments, custom chips and the AI assistant, in 9 languages. Its source is the public [velxio/velxio_docs](https://github.com/velxio/velxio_docs) repository; corrections and new pages are welcome there.
-
-The `docs/` folder of this repository keeps the technical notes for contributors (emulator internals, QEMU bridges, MCP server, roadmap).
-
----
-
-## Community
-
-Join the Discord server to ask questions, share projects, and follow updates:
-
-**[discord.gg/3mARjJrh4E](https://discord.gg/3mARjJrh4E)**
-
-## Contributing
-
-Suggestions, bug reports, and pull requests are welcome at [github.com/davidmonterocrespo24/velxio](https://github.com/davidmonterocrespo24/velxio).
-
-If you'd like to support the project financially, see the [Support the Project](#support-the-project) section above or sponsor directly at [github.com/sponsors/davidmonterocrespo24](https://github.com/sponsors/davidmonterocrespo24).
-
-> **Note:** All contributors must sign the [Contributor License Agreement](CLA.md) (CLA) so that the dual-licensing model remains valid. A CLA check runs automatically on pull requests: sign once by commenting `I have read the CLA Document and I hereby sign the CLA` on your pull request.
-
-## License
-
-Velxio uses a **dual-licensing** model:
-
-| Use case | License | Cost |
-| --- | --- | --- |
-| Personal, educational, open-source (AGPLv3 compliant) | [AGPLv3](LICENSE) | Free |
-| Proprietary / closed-source product or SaaS | [Commercial License](COMMERCIAL_LICENSE.md) | Paid |
-
-The AGPLv3 is a certified Open Source license. It is free for all uses — including commercial — as long as any modifications or network-accessible deployments make their source code available under the same license. Companies that cannot comply with that requirement can purchase a Commercial License.
-
-For commercial licensing inquiries: [davidmonterocrespo24@gmail.com](mailto:davidmonterocrespo24@gmail.com)
-
-See [LICENSE](LICENSE) and [COMMERCIAL_LICENSE.md](COMMERCIAL_LICENSE.md) for full terms.
-
-## Star History
-
-<a href="https://www.star-history.com/?type=date&repos=davidmonterocrespo24%2Fvelxio">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=davidmonterocrespo24/velxio&type=date&theme=dark&legend=top-left&sealed_token=kw0zv7Q1xq7XgYk9MJ3Tzg2RixZ8GK74heH5o8WfUzvGZyY1UbCJox3XLfg2vDtHGdDd-5NE5XQWgC57joU_MyrfKxZkvcehtOQNjmT-PuG2p6d3dUkNM2r41KRyPjthNj3bZ_geKv4v7cnQLV7sll4lQDqxwO7ViC3G" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=davidmonterocrespo24/velxio&type=date&legend=top-left&sealed_token=kw0zv7Q1xq7XgYk9MJ3Tzg2RixZ8GK74heH5o8WfUzvGZyY1UbCJox3XLfg2vDtHGdDd-5NE5XQWgC57joU_MyrfKxZkvcehtOQNjmT-PuG2p6d3dUkNM2r41KRyPjthNj3bZ_geKv4v7cnQLV7sll4lQDqxwO7ViC3G" />
-   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=davidmonterocrespo24/velxio&type=date&legend=top-left&sealed_token=kw0zv7Q1xq7XgYk9MJ3Tzg2RixZ8GK74heH5o8WfUzvGZyY1UbCJox3XLfg2vDtHGdDd-5NE5XQWgC57joU_MyrfKxZkvcehtOQNjmT-PuG2p6d3dUkNM2r41KRyPjthNj3bZ_geKv4v7cnQLV7sll4lQDqxwO7ViC3G" />
- </picture>
-</a>
-
-## References
-
-- [Wokwi](https://wokwi.com) — Inspiration
-- [avr8js](https://github.com/wokwi/avr8js) — AVR8 emulator
-- [wokwi-elements](https://github.com/wokwi/wokwi-elements) — Electronic web components
-- [wokwi-boards](https://github.com/wokwi/wokwi-boards) — Board SVG assets
-- [wokwi-features](https://github.com/wokwi/wokwi-features) — Wokwi feature definitions
-- [rp2040js](https://github.com/wokwi/rp2040js) — RP2040 emulator
-- [ngspice-wasm](https://github.com/wokwi/ngspice-wasm) — ngspice compiled to WebAssembly (electrical simulation)
-- [lcgamboa/qemu](https://github.com/lcgamboa/qemu) — QEMU fork for ESP32 Xtensa emulation
-- [espressif/qemu](https://github.com/espressif/qemu) — Espressif QEMU ESP32 emulator
-- [esp32-camera](https://github.com/espressif/esp32-camera) — ESP32 camera driver reference
-- [fritzing-parts](https://github.com/fritzing/fritzing-parts) — Electronic component SVG assets
-- [picowi](https://github.com/jbentham/picowi) — Raspberry Pi Pico W WiFi reference
-- [100 Days 100 IoT Projects](https://github.com/velxio/100_Days_100_IoT_Projects) — IoT example projects collection
-- [arduino-cli](https://github.com/arduino/arduino-cli) — Arduino compiler
-- [Monaco Editor](https://microsoft.github.io/monaco-editor/) — Code editor
-- [QEMU](https://www.qemu.org) — Machine emulator (Raspberry Pi 3)
+- Original Velxio project: [davidmonterocrespo24/velxio](https://github.com/davidmonterocrespo24/velxio) — AGPLv3; this fork follows the same license.
+- Arduino cores and toolchains belong to their vendors: Arduino (AVR), Earle Philhower (arduino-pico), Espressif (arduino-esp32).

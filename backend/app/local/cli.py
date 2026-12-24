@@ -1,7 +1,8 @@
 """Velxio local CLI / single-port launcher.
 
 Usage:
-    velxio serve [--host 127.0.0.1] [--port 3080] [--no-browser]
+    velxio [serve] [--host 127.0.0.1] [--port 3080] [--no-browser]
+        (no arguments starts the backend + frontend and opens the browser)
     velxio status
     velxio adapters
     velxio datasheet list [--query TEXT]
@@ -16,6 +17,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import sys
 import threading
 import time
@@ -32,34 +34,49 @@ def _ensure_path() -> None:
 _ensure_path()
 
 
+def _browser_url(host: str, port: int) -> str:
+    """URL the browser opens; a wildcard bind address is not reachable."""
+    shown = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
+    return f"http://{shown}:{port}/editor"
+
+
 def cmd_serve(args: argparse.Namespace) -> int:
     import uvicorn
 
-    from app.local import paths
+    from app.local import paths, toolchains
     from app.local.local_app import mount_frontend
 
     paths.ensure_dirs()
+    if toolchains.bundle_path() is not None and not toolchains.is_extracted():
+        print("[velxio] first run: extracting bundled toolchains (AVR, RP2040, ESP32)...")
+    info = toolchains.configure_env()
+    if info.get("extracted"):
+        print(f"[velxio] bundled toolchains: {', '.join(info.get('cores') or [])}")
+
     from app.main import app
 
     mounted = mount_frontend(app)
     if not mounted:
         print("[velxio] warning: frontend dist not found; serving API only", file=sys.stderr)
     url = f"http://{args.host}:{args.port}"
+    open_url = _browser_url(args.host, args.port)
     print(f"[velxio] local server: {url}")
+    print(f"[velxio] open in browser: {open_url}")
     print(f"[velxio] data dir: {paths.data_dir()}")
-    if not args.no_browser and not args.headless:
+    no_browser = args.no_browser or args.headless or os.environ.get("VELXIO_NO_BROWSER", "") not in ("", "0", "false", "False")
+    if not no_browser:
         def _open() -> None:
-            for _ in range(50):
+            for _ in range(600):
                 time.sleep(0.1)
                 try:
                     import socket
 
-                    with socket.create_connection((args.host, args.port), timeout=0.2):
+                    with socket.create_connection((args.host if args.host not in ("0.0.0.0", "::") else "127.0.0.1", args.port), timeout=0.2):
                         break
                 except OSError:
                     continue
             try:
-                webbrowser.open(url + "/editor")
+                webbrowser.open(open_url)
             except Exception:
                 pass
 
@@ -72,6 +89,8 @@ def cmd_status(_args: argparse.Namespace) -> int:
     from app.local import adapters, paths
     from app.local.datasheets import DatasheetService
     from app.local.store import get_store
+
+    from app.local import toolchains
 
     store = get_store()
     ds = DatasheetService(store)
@@ -86,6 +105,7 @@ def cmd_status(_args: argparse.Namespace) -> int:
         "datasheets_cached": sum(1 for d in ds.list_docs() if d["cached"]),
         "datasheets_total": len(ds.list_docs()),
         "adapters": adapters.detect(),
+        "toolchains": toolchains.status(),
     }
     print(json.dumps(info, indent=2))
     return 0
@@ -153,6 +173,9 @@ def cmd_bom(args: argparse.Namespace) -> int:
 
 
 def cmd_compile(args: argparse.Namespace) -> int:
+    from app.local import toolchains
+
+    toolchains.configure_env()
     from app.services.arduino_cli import ArduinoCLIService
 
     src = Path(args.file)
@@ -235,6 +258,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    known = {"serve", "status", "adapters", "datasheet", "bom", "compile", "mcp"}
+    if not argv:
+        # No arguments: start the single-port server and open the browser.
+        argv = ["serve"]
+    elif argv[0] not in known and argv[0] not in ("-h", "--help") and argv[0].startswith("-"):
+        # `velxio --port 3080` is shorthand for `velxio serve --port 3080`.
+        argv = ["serve", *argv]
     parser = build_parser()
     args = parser.parse_args(argv)
     return int(args.func(args) or 0)
