@@ -16,13 +16,24 @@ const BASE = (process.argv[2] || 'http://127.0.0.1:3080').replace(/\/+$/, '');
 const OUT = path.resolve(process.argv[3] || path.join(__dirname, '..', 'docs', 'screenshots'));
 
 async function dismissDialogs(page) {
-  for (const label of ['Got it', 'Cancel', 'Close']) {
-    const btn = page.getByRole('button', { name: label, exact: true });
-    for (let i = 0; i < 2; i++) {
-      if (await btn.count()) {
-        await btn.first().click().catch(() => {});
-        await page.waitForTimeout(400);
+  // News dialog, then the "Start a new project" dialog can open after it.
+  let empty = 0;
+  for (let round = 0; round < 15 && empty < 4; round++) {
+    let clicked = false;
+    for (const label of ['Got it', 'Cancel', 'Close']) {
+      const btn = page.getByRole('button', { name: label, exact: true });
+      if ((await btn.count()) && (await btn.first().isVisible().catch(() => false))) {
+        await btn.first().click({ timeout: 3000 }).catch(() => {});
+        clicked = true;
+        await page.waitForTimeout(700);
+        break;
       }
+    }
+    if (!clicked) {
+      empty += 1;
+      await page.waitForTimeout(500);
+    } else {
+      empty = 0;
     }
   }
 }
