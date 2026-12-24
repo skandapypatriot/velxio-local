@@ -1,11 +1,17 @@
 import hashlib
 import io
 import os
+import sys
 import tempfile
 import zipfile
 from pathlib import Path
 
 import pytest
+
+# Make `app` importable when pytest runs from the backend folder or repo root.
+_BACKEND = Path(__file__).resolve().parents[2]
+if str(_BACKEND) not in sys.path:
+    sys.path.insert(0, str(_BACKEND))
 
 # Isolate the local runtime before app.main is imported (register_local runs at import).
 _TMP = Path(tempfile.mkdtemp(prefix="velxio-local-test-"))
