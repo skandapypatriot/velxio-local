@@ -98,8 +98,8 @@ jobs:
           $sketchDir = Join-Path $env:RUNNER_TEMP "sketch"
           New-Item -ItemType Directory -Force -Path $sketchDir | Out-Null
           @'
-          void setup() { pinMode(LED_BUILTIN, OUTPUT); }
-          void loop() { digitalWrite(LED_BUILTIN, HIGH); delay(200); digitalWrite(LED_BUILTIN, LOW); delay(200); }
+          void setup() { pinMode(2, OUTPUT); }
+          void loop() { digitalWrite(2, HIGH); delay(200); digitalWrite(2, LOW); delay(200); }
           '@ | Set-Content -Path (Join-Path $sketchDir "blink.ino") -Encoding ascii
 
           $boards = @("arduino:avr:uno", "rp2040:rp2040:rpipico", "esp32:esp32:esp32")
