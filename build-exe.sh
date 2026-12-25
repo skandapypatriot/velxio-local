@@ -28,7 +28,7 @@ fi
 
 BUNDLE="$ROOT/runtime/toolchains/toolchains.zip"
 if [ "$SKIP_TOOLCHAINS" -eq 0 ]; then
-  echo "==> Building bundled toolchains (arduino-cli + AVR, RP2040, ESP32 cores)"
+  echo "==> Building bundled toolchains (PlatformIO Core + atmelavr, espressif32, raspberrypi platforms)"
   python3 "$ROOT/packaging/build_toolchains.py" --out "$BUNDLE"
 elif [ ! -f "$BUNDLE" ]; then
   echo "WARNING: runtime/toolchains/toolchains.zip not found: the exe will not include compilers." >&2

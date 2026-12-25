@@ -309,6 +309,8 @@ class EspLibManager:
         wifi_enabled: bool = False,
         wifi_hostfwd_port: int = 0,
         bus_map: dict | None = None,
+        adc: list | None = None,
+        pins: list | None = None,
         *,
         _request: int | None = None,
     ) -> None:
@@ -320,7 +322,8 @@ class EspLibManager:
                 logger.info('start_instance %s: a later start or stop replaced it', client_id)
                 return
             await self._start_locked(client_id, request, board_type, callback, firmware_b64,
-                                     sensors, wifi_enabled, wifi_hostfwd_port, bus_map)
+                                     sensors, wifi_enabled, wifi_hostfwd_port, bus_map,
+                                     adc=adc, pins=pins)
 
     async def _start_locked(
         self,
@@ -333,6 +336,9 @@ class EspLibManager:
         wifi_enabled: bool,
         wifi_hostfwd_port: int,
         bus_map: dict | None,
+        *,
+        adc: list | None = None,
+        pins: list | None = None,
     ) -> None:
         # Stop any existing instance for this client_id first
         if client_id in self._instances:
@@ -350,6 +356,8 @@ class EspLibManager:
             'firmware_b64':      firmware_b64,
             'machine':           machine,
             'sensors':           sensors or [],
+            'adc':               adc or [],
+            'pins':              pins or [],
             'wifi_enabled':      wifi_enabled,
             'wifi_hostfwd_port': wifi_hostfwd_port,
             # The board's SPI bus as the tab sees it, in the config rather than

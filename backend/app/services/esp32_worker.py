@@ -122,6 +122,7 @@ try:
         find_build_times as _find_build_times,
         rtc_slave as _rtc_slave,
         bmp280_slave as _bmp280_slave,
+        bme280_slave as _bme280_slave,
         mpu6050_slave as _mpu6050_slave,
     )
 except ImportError:
@@ -142,6 +143,7 @@ except ImportError:
     _find_build_times = _mod.find_build_times  # type: ignore[assignment]
     _rtc_slave = _mod.rtc_slave  # type: ignore[assignment]
     _bmp280_slave = _mod.bmp280_slave  # type: ignore[assignment]
+    _bme280_slave = _mod.bme280_slave  # type: ignore[assignment]
     _mpu6050_slave = _mod.mpu6050_slave  # type: ignore[assignment]
 
 # The table those slaves answer from, by (controller, address) and removed by
@@ -720,6 +722,9 @@ def icount_shift_for_run(machine: str, wifi_enabled: bool, sensors: list,
     """The `-icount` shift for this run, or None to leave guest time on host time."""
     if 'c3' in machine:
         return ICOUNT_SHIFT_C3
+    forced = os.environ.get('VELXIO_ESP32_ICOUNT')
+    if forced:
+        return int(forced)
     if wifi_enabled or not firmware_is_upy:
         return None
     if not any(str(s.get('sensor_type', '')) in LINE_SENSOR_TYPES for s in sensors):
@@ -743,6 +748,8 @@ def main() -> None:  # noqa: C901  (complexity OK for inline worker)
     firmware_b64      = cfg['firmware_b64']
     machine           = cfg.get('machine', 'esp32-picsimlab')
     initial_sensors   = cfg.get('sensors', [])
+    initial_adc       = cfg.get('adc', [])
+    initial_pins      = cfg.get('pins', [])
     wifi_enabled      = cfg.get('wifi_enabled', False)
     wifi_hostfwd_port = cfg.get('wifi_hostfwd_port', 0)
 
@@ -934,8 +941,11 @@ def main() -> None:  # noqa: C901  (complexity OK for inline worker)
     if icount_shift is not None:
         args_list.extend([b'-icount', str(icount_shift).encode()])
         if 'c3' not in machine:
-            _log(f'-icount {icount_shift}: MicroPython run with a line sensor, '
-                 'guest time is instruction-driven (boot takes ~3x longer)')
+            if os.environ.get('VELXIO_ESP32_ICOUNT'):
+                _log(f'-icount {icount_shift} (VELXIO_ESP32_ICOUNT): guest time is instruction-driven')
+            else:
+                _log(f'-icount {icount_shift}: MicroPython run with a line sensor, '
+                     'guest time is instruction-driven (boot takes ~3x longer)')
     elif firmware_is_upy and wifi_enabled and any(
             str(s.get('sensor_type', '')) in LINE_SENSOR_TYPES for s in initial_sensors):
         _log('line sensor on a MicroPython run that uses WiFi: -icount stays off '
@@ -3272,6 +3282,13 @@ def main() -> None:  # noqa: C901  (complexity OK for inline worker)
                 _i2c_add(gpio, s, slave, i2c_addr)
                 sensor_data['i2c_addr'] = i2c_addr
                 sensor_data['slave'] = slave
+            elif sensor_type == 'bme280':
+                # Unlocked build: BME280 temperature / humidity / pressure.
+                i2c_addr = int(s.get('addr', 0x76))
+                slave = _bme280_slave(s)
+                _i2c_add(gpio, s, slave, i2c_addr)
+                sensor_data['i2c_addr'] = i2c_addr
+                sensor_data['slave'] = slave
             elif sensor_type in ('ds1307', 'ds3231'):
                 i2c_addr = int(s.get('addr', 0x68))
                 # The record carries the tab's clock, and the panel's
@@ -3293,6 +3310,32 @@ def main() -> None:  # noqa: C901  (complexity OK for inline worker)
             elif sensor_type == 'custom-chip':
                 _attach_custom_chip_sensor(gpio, s, sensor_data)
             _sensors[gpio] = sensor_data
+    # Host-driven levels captured before Run (analog parts, line trackers, and
+    # other non-worker sensors) ride in the start payload: seed the pads while
+    # the guest still waits, so setup() reads the circuit's real value.
+    for item in initial_pins:
+        try:
+            gpio_in = int(item.get('pin'))
+            level_in = 1 if int(item.get('level', 0)) else 0
+        except (TypeError, ValueError, AttributeError):
+            continue
+        try:
+            lib.qemu_picsimlab_set_pin(gpio_in + 1, level_in)
+        except Exception as exc:
+            _log(f'initial pin {gpio_in} not applied: {exc!r}')
+    for item in initial_adc:
+        try:
+            ch_in = int(item.get('channel'))
+            mv_in = float(item.get('millivolts'))
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if not math.isfinite(mv_in):
+            continue
+        raw_v = math.floor(mv_in * 4095 / 3300 + 0.5)
+        try:
+            lib.qemu_picsimlab_set_apin(ch_in, max(0, min(4095, raw_v)))
+        except Exception as exc:
+            _log(f'initial adc {ch_in} not applied: {exc!r}')
     _sensors_ready.set()
     _log(f'I2C targets registered: {_i2c_table.addresses()}')
 
@@ -3634,6 +3677,12 @@ def main() -> None:  # noqa: C901  (complexity OK for inline worker)
                     _i2c_add(gpio, cmd, slave, i2c_addr)
                     sensor_data['i2c_addr'] = i2c_addr
                     sensor_data['slave'] = slave
+                elif sensor_type == 'bme280':
+                    i2c_addr = int(cmd.get('addr', 0x76))
+                    slave = _bme280_slave(cmd)
+                    _i2c_add(gpio, cmd, slave, i2c_addr)
+                    sensor_data['i2c_addr'] = i2c_addr
+                    sensor_data['slave'] = slave
                 elif sensor_type in ('ds1307', 'ds3231'):
                     i2c_addr = int(cmd.get('addr', 0x68))
                     slave = _rtc_slave(sensor_type, cmd, _firmware_build_times)
@@ -3705,6 +3754,8 @@ def main() -> None:  # noqa: C901  (complexity OK for inline worker)
                         slave.update(**cmd)
                     elif stype == 'bmp280' and slave is not None:
                         # Only what this update names, as above.
+                        slave.update(**cmd)
+                    elif stype == 'bme280' and slave is not None:
                         slave.update(**cmd)
                     elif stype in ('ds1307', 'ds3231') and slave is not None:
                         # Only what this update names: the temperature the

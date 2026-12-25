@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS projects (
     wires_json TEXT NOT NULL DEFAULT '[]',
     boards_json TEXT NOT NULL DEFAULT '[]',
     libraries_json TEXT,
+    pio_json TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -95,6 +96,10 @@ def init_db(db_file: Path | None = None) -> Path:
     conn = connect(path)
     try:
         conn.executescript(SCHEMA)
+        # Older databases predate PlatformIO project metadata.
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(projects)")}
+        if "pio_json" not in cols:
+            conn.execute("ALTER TABLE projects ADD COLUMN pio_json TEXT")
     finally:
         conn.close()
     return path

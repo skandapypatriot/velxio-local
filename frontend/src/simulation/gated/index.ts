@@ -39,6 +39,7 @@ function registerI2cPart(
   ids: string[],
   make: (el: Record<string, any>, componentId: string) => { device: I2CDevice; address?: string },
   onUpdate?: (device: ByteDevice, values: Record<string, unknown>) => void,
+  worker?: (el: Record<string, any>, device: ByteDevice) => { type: string; props?: Record<string, unknown> } | undefined,
 ): void {
   for (const id of ids) {
     PartSimulationRegistry.register(id, {
@@ -46,10 +47,20 @@ function registerI2cPart(
         const el = elAny(element);
         const { device } = make(el, componentId);
         const pins = (device as unknown as { pins?: { scl: string; sda: string } }).pins ?? { scl: 'SCL', sda: 'SDA' };
-        const handle = attachI2cPart({ simulator: simulator as unknown, componentId, device, pins });
+        // QEMU boards (ESP32) answer from the worker's own copy of the part;
+        // in-browser engines decline the record and use this tab model.
+        const remote = worker?.(el, device as unknown as ByteDevice);
+        const handle = attachI2cPart({
+          simulator: simulator as unknown,
+          componentId,
+          device,
+          pins,
+          ...(remote ? { worker: remote } : {}),
+        });
         (el as Record<string, unknown>).__gatedModel = device;
         registerSensorUpdate(componentId, (values) => {
           onUpdate?.(device as unknown as ByteDevice, values);
+          handle.updateWorker(values);
         });
         return () => {
           handle.dispose();
@@ -119,7 +130,14 @@ registerI2cPart(['pro-bme280', 'bme280-reg'], (el) => {
     if ('humidity' in values) env.humidity = Number(values.humidity);
     dev.setEnvironment(env);
   }
-});
+}, (el) => ({
+  type: 'bme280',
+  props: {
+    temperature: propNumber(el, ['temperature'], 25),
+    pressure: propNumber(el, ['pressure'], 1013.25),
+    humidity: propNumber(el, ['humidity'], 50),
+  },
+}));
 
 registerI2cPart(['pro-bme688', 'pro-bme680', 'bme688'], (el) => {
   const addr = parseI2cAddress(el.i2cAddress ?? el.address, 0x76) === 0x77 ? 0x77 : 0x76;

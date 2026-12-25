@@ -72,10 +72,24 @@ def _read_manifest() -> Optional[dict]:
         return None
 
 
+def _pio_platforms() -> list[str]:
+    """Platforms in the extracted bundled PlatformIO core dir."""
+    pdir = install_dir() / "platformio" / "platforms"
+    if not pdir.is_dir():
+        return []
+    return sorted(p.name for p in pdir.iterdir() if p.is_dir())
+
+
 def is_extracted() -> bool:
-    """True when a complete extracted toolchain tree is present."""
+    """True when a complete extracted toolchain tree is present.
+
+    Accepts both layouts: the legacy arduino-cli archive and the
+    PlatformIO-first archive (``platformio/platforms``).
+    """
     if not _manifest_path().is_file():
         return False
+    if _pio_platforms():
+        return True
     data = install_dir() / ARDUINO_DATA_DIR / "packages"
     cli = install_dir() / ARDUINO_CLI_DIR / f"arduino-cli{EXE_EXT}"
     return data.is_dir() and cli.is_file()
@@ -203,6 +217,10 @@ def configure_env(
         user.mkdir(parents=True, exist_ok=True)
         os.environ.setdefault("ARDUINO_DIRECTORIES_DOWNLOADS", str(downloads))
         os.environ.setdefault("ARDUINO_DIRECTORIES_USER", str(user))
+    pio_core = inst / "platformio"
+    if (pio_core / "platforms").is_dir():
+        # The bundled PlatformIO core dir. A user-set PLATFORMIO_CORE_DIR wins.
+        os.environ.setdefault("PLATFORMIO_CORE_DIR", str(pio_core))
     return {"extracted_now": extracted_now, **status()}
 
 
@@ -230,6 +248,7 @@ def status() -> dict[str, Any]:
     bp = bundle_path()
     manifest = _read_manifest() or {}
     extracted = is_extracted()
+    pio_core = install_dir() / "platformio"
     return {
         "bundled": bool(bp),
         "bundle_path": str(bp) if bp else None,
@@ -237,8 +256,12 @@ def status() -> dict[str, Any]:
         "extracted": extracted,
         "install_dir": str(install_dir()),
         "arduino_cli": locate_arduino_cli(),
-        "arduino_data": str(install_dir() / ARDUINO_DATA_DIR) if extracted else None,
+        "arduino_data": str(install_dir() / ARDUINO_DATA_DIR) if (install_dir() / ARDUINO_DATA_DIR).is_dir() else None,
         "cores": _installed_cores() if extracted else [],
         "bundled_cores": manifest.get("cores", []),
+        "pio_core_dir": str(pio_core) if pio_core.is_dir() else None,
+        "pio_platforms": _pio_platforms() if extracted else [],
+        "bundled_pio_platforms": manifest.get("platforms", []),
+        "pio_version": manifest.get("pio"),
         "version": manifest.get("version"),
     }

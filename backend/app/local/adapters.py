@@ -101,6 +101,13 @@ def detect() -> dict[str, Any]:
     pi = _pi_files()
     pro_boards = _has_pro_boards()
     arduino_cli = toolchains.locate_arduino_cli()
+    pio_state = {}
+    try:
+        from app.local import pio as pio_local
+
+        pio_state = pio_local.find_pio()
+    except Exception:
+        pass
     esp_ok = bool(esp.get("xtensa")) and bool(esp.get("riscv"))
     return {
         "data_dir": str(paths.data_dir()),
@@ -130,6 +137,12 @@ def detect() -> dict[str, Any]:
             "note": ADAPTER_MISSING_MESSAGES["pi"] if not (pi.get("qemu") and pi.get("images")) or pro_boards else "",
         },
         "arduino_cli": {"available": bool(arduino_cli), "path": arduino_cli},
+        "platformio": {
+            "available": bool(pio_state.get("available")),
+            "source": pio_state.get("source"),
+            "path": pio_state.get("path"),
+            "platforms": pio_state.get("platforms") or [],
+        },
         "toolchains": toolchains.status(),
         "espidf": {
             "available": bool(os.environ.get("IDF_PATH") or Path("/opt/esp-idf-v5").is_dir()),

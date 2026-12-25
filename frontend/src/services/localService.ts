@@ -30,6 +30,7 @@ export interface LocalStatus {
   datasheets_cached: number;
   datasheets_total: number;
   adapters: Record<string, { available?: boolean; note?: string; path?: string | null }>;
+  pio?: { available?: boolean; source?: string | null; platforms?: string[]; bundled_platforms?: string[] };
 }
 
 export interface LocalProject {
@@ -46,8 +47,49 @@ export interface LocalProject {
   wires_json?: string;
   boards_json?: string;
   libraries_json?: string | null;
+  /** PlatformIO metadata for imported projects: { dir, env, envs } */
+  pio?: { dir?: string; env?: string | null; envs?: Record<string, { supported?: boolean; unsupported_reasons?: string[] }> } | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface PioStatus {
+  available: boolean;
+  source: 'system' | 'bundled' | null;
+  path?: string | null;
+  core_dir?: string | null;
+  platforms?: string[];
+  bundled_platforms?: string[];
+  supported_platforms?: string[];
+}
+
+export interface PioEnvInfo {
+  platform?: string;
+  board?: string;
+  framework?: string;
+  supported?: boolean;
+  velxio_board?: string | null;
+  fqbn?: string | null;
+  lib_deps?: string[];
+  unsupported_reasons?: string[];
+}
+
+export interface PioImportResult {
+  ok: boolean;
+  error?: string;
+  name: string;
+  board_type: string;
+  env: string | null;
+  envs: Record<string, PioEnvInfo>;
+  supported: boolean;
+  limitations: string[];
+  files: Array<{ name: string; content: string }>;
+  file_groups: Record<string, Array<{ name: string; content: string }>>;
+  boards: Array<Record<string, unknown>>;
+  components: Array<Record<string, unknown>>;
+  wires: Array<Record<string, unknown>>;
+  pio: { dir: string; env: string | null; envs: Record<string, PioEnvInfo> };
+  project?: LocalProject;
 }
 
 export interface DatasheetEntry {
@@ -67,6 +109,18 @@ export interface DatasheetEntry {
 export const localService = {
   status: () => req<LocalStatus>('/status'),
   adapters: () => req<Record<string, unknown>>('/adapters'),
+
+  pioStatus: () => req<PioStatus>('/pio/status'),
+  pioImport: (body: { path?: string; files?: Array<{ name: string; content: string }>; env?: string; name?: string }) =>
+    req<PioImportResult>('/pio/import', { method: 'POST', body: JSON.stringify(body) }),
+  pioImportZip: (file: File) =>
+    fetch(`${BASE}/pio/import?name=${encodeURIComponent(file.name)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/zip' },
+      body: file,
+    }).then(async (r) => { if (!r.ok) throw new Error(await r.text()); return r.json() as Promise<PioImportResult>; }),
+  pioCompile: (body: { project_id?: string; path?: string; env?: string; force?: boolean }) =>
+    req<Record<string, unknown>>('/pio/compile', { method: 'POST', body: JSON.stringify(body) }),
 
   listProjects: () => req<LocalProject[]>('/projects'),
   getProject: (id: string) => req<LocalProject>(`/projects/${id}`),

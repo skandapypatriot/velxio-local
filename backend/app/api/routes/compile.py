@@ -24,6 +24,7 @@ from app.core.hooks import (
     resolve_compile_owner,
     record_compile,
 )
+from app.local import pio as local_pio
 from app.services import build_queue
 from app.services import espidf_compiler as espidf_compiler_module
 from app.services.arduino_cli import ArduinoCLIService
@@ -471,6 +472,7 @@ def _job_key(
     custom_wifi_ssids: list[str] | None = None,
     scope_fingerprint: str | None = None,
     for_hardware: bool = False,
+    pio_fp: str | None = None,
 ) -> str:
     """Stable content hash of (files, board, options, spiffs, libraries, owner)
     used as the deduplication key.
@@ -556,6 +558,12 @@ def _job_key(
         # handed this one, nor a board the other. Guarded so a simulator build
         # keeps the key it always had.
         h.update(b"for-hardware\0")
+    if pio_fp:
+        # PlatformIO-first local build from a folder on disk: VS Code edits do
+        # not pass through `files`, so the folder fingerprint is part of the
+        # key (dedup/cache entries must change when the folder changes).
+        h.update(b"pio-dir:")
+        h.update(pio_fp.encode())
     return h.hexdigest()
 
 
@@ -1029,6 +1037,31 @@ async def _run_compile(
         allowed_libraries, owner_id = await _resolve_compile_scope(request, requester_id)
     else:
         allowed_libraries, owner_id = scope
+
+    # PlatformIO-first (Velxio Local): an imported PlatformIO project (linked
+    # to its folder on disk, or carrying platformio.ini among its files) and,
+    # when PlatformIO Core is available, ordinary AVR/RP2040/ESP32 sketches
+    # are built by PlatformIO instead of arduino-cli. Returns handled=False
+    # when PlatformIO is absent/unsupported so the legacy path still works.
+    handled, pio_result = await asyncio.to_thread(
+        local_pio.compile_request,
+        files,
+        request.board_fqbn,
+        project_id=request.project_id,
+        language=request.language,
+        for_hardware=request.for_hardware,
+    )
+    if handled and pio_result is not None:
+        return CompileResponse(
+            success=bool(pio_result.get("success")),
+            hex_content=pio_result.get("hex_content"),
+            binary_content=pio_result.get("binary_content"),
+            binary_type=pio_result.get("binary_type"),
+            uf2_content=pio_result.get("uf2_content"),
+            stdout=pio_result.get("stdout", "") or "",
+            stderr=pio_result.get("stderr", "") or "",
+            error=pio_result.get("error"),
+        )
 
     pure_idf = request.language == "espidf"
     if pure_idf and not request.board_fqbn.startswith("esp32:"):
@@ -1550,6 +1583,12 @@ async def compile_start(
     if refusal is not None:
         return refusal
     fingerprint = scope_fingerprint(allowed_libraries, owner_id)
+    # A local PlatformIO project linked to a folder on disk: the build reads
+    # the folder (live VS Code edits), not the request files, so its folder
+    # fingerprint joins the key and the artifact cache lookup is skipped.
+    pio_target = local_pio.request_project(request.project_id, files)
+    pio_dir = (pio_target or {}).get("dir")
+    pio_fp = local_pio.dir_fingerprint(pio_dir) if pio_dir else None
     key = _job_key(
         files, request.board_fqbn, request.board_options, spiffs_dicts,
         sorted(allowed_libraries) if allowed_libraries else None,
@@ -1560,6 +1599,7 @@ async def compile_start(
         # Already narrowed to where the build differs (_with_hardware_decided):
         # a board whose real firmware is the simulator's shares its build.
         for_hardware=request.for_hardware,
+        pio_fp=pio_fp,
     )
     existing_id = JOB_BY_KEY.get(key)
     if existing_id is not None:
@@ -1588,7 +1628,7 @@ async def compile_start(
 
     # Same sources, same flags, already built: hand the stored artifact back as
     # an already-finished job so the client's normal poll loop just sees `done`.
-    bypass_cache = bool(
+    bypass_cache = bool(pio_fp) or bool(
         _CACHE_BYPASS_TOKEN
         and http_request.headers.get("x-velxio-cache-bypass", "") == _CACHE_BYPASS_TOKEN
     )

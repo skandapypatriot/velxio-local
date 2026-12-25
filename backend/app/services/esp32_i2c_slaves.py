@@ -1419,6 +1419,198 @@ class BMP280Slave:
         self._latch_due = False
 
 
+# ── BME280 Temperature + Humidity + Pressure Sensor ─────────────────────────
+
+# The twin of the tab model (frontend/src/simulation/gated/i2cSensors.ts,
+# Bme280Model), hosted by the ESP32 worker so the unlocked part answers the
+# guest on QEMU boards too. Registers follow the BME280 datasheet
+# (BST-BME280-DS002): chip id 0x60, ctrl_hum 0xF2, status 0xF3, ctrl_meas
+# 0xF4, data 0xF7..0xFE, calibration 0x88..0xA1 and 0xE1..0xE7. Humidity uses
+# the same linear transfer as the tab model (0x4000 -> 0 %, 0xE000 -> 100 %).
+BME280_CAL = {
+    'T1': 27504, 'T2': 26435, 'T3': -1000,
+    'P1': 36477, 'P2': -10685, 'P3': 3024, 'P4': 2855, 'P5': 140, 'P6': -7, 'P7': 15500, 'P8': -14600, 'P9': 6000,
+    'H1': 75, 'H2': 362, 'H3': 0, 'H4': 313, 'H5': 50, 'H6': 30,
+}
+
+
+def _clamp(value, lo, hi):
+    return lo if value < lo else hi if value > hi else value
+
+
+class BME280Slave:
+    """BME280 (0x76/0x77) at register level for the QEMU worker."""
+
+    def __init__(self, addr: int = 0x76, variant: str = 'bme280'):
+        self.addr = addr & 0x7F
+        self.variant = variant
+        self.regs = bytearray(256)
+        self.ptr = 0
+        self.ptr_pending = True
+        self._env = {'temperature': 25.0, 'pressure': 1013.25, 'humidity': 50.0}
+        self._data = bytearray(8)
+        self._init_registers()
+
+    def _init_registers(self) -> None:
+        self.regs[:] = bytes(256)
+        c = BME280_CAL
+        def u16(o, v):
+            self.regs[o] = v & 0xFF
+            self.regs[o + 1] = (v >> 8) & 0xFF
+        def s16(o, v):
+            u16(o, v & 0xFFFF)
+        u16(0x88, c['T1']); s16(0x8A, c['T2']); s16(0x8C, c['T3'])
+        u16(0x8E, c['P1']); s16(0x90, c['P2']); s16(0x92, c['P3']); s16(0x94, c['P4'])
+        s16(0x96, c['P5']); s16(0x98, c['P6']); s16(0x9A, c['P7']); s16(0x9C, c['P8']); s16(0x9E, c['P9'])
+        self.regs[0xA1] = c['H1'] & 0xFF
+        s16(0xA2, c['H2'])
+        self.regs[0xA4] = c['H3'] & 0xFF
+        self.regs[0xA5] = (c['H4'] >> 4) & 0x0F
+        self.regs[0xA6] = c['H4'] & 0x0F
+        self.regs[0xE1] = c['H2'] & 0xFF
+        self.regs[0xE2] = (c['H2'] >> 8) & 0xFF
+        self.regs[0xE3] = c['H3'] & 0xFF
+        self.regs[0xE4] = (c['H4'] >> 4) & 0xFF
+        self.regs[0xE5] = ((c['H4'] & 0x0F) << 4) | ((c['H5'] >> 8) & 0x0F)
+        self.regs[0xE6] = c['H5'] & 0xFF
+        self.regs[0xE7] = c['H6'] & 0xFF
+        self.regs[0xD0] = 0x60 if self.variant == 'bme280' else 0x61
+        # Power-on data registers hold the datasheet reset value 0x80000 / 0x8000.
+        self.regs[0xF7] = 0x80
+        self.regs[0xFA] = 0x80
+        self.regs[0xFD] = 0x80
+
+    def update(self, temperature=None, pressure=None, humidity=None, **_ignored) -> None:
+        for key, value in (('temperature', temperature), ('pressure', pressure), ('humidity', humidity)):
+            if value is None or isinstance(value, bool):
+                continue
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                continue
+            if _math.isfinite(number):
+                self._env[key] = number
+
+    # Bosch compensation formulas, as in the tab model.
+    @staticmethod
+    def _comp_t(adc_t: int):
+        c = BME280_CAL
+        v1 = (adc_t / 16384.0 - c['T1'] / 1024.0) * c['T2']
+        v2 = (adc_t / 131072.0 - c['T1'] / 8192.0) ** 2 * c['T3']
+        fine = v1 + v2
+        return fine / 5120.0, fine
+
+    @staticmethod
+    def _comp_p(adc_p: int, fine: float) -> float:
+        c = BME280_CAL
+        v1 = fine / 2.0 - 64000.0
+        v2 = v1 * v1 * c['P6'] / 32768.0
+        v2 = v2 + v1 * c['P5'] * 2.0
+        v2 = v2 / 4.0 + c['P4'] * 65536.0
+        v1 = ((c['P3'] * v1) / 524288.0 + c['P2']) * v1 / 524288.0
+        v1 = (1.0 + v1 / 32768.0) * c['P1']
+        if v1 == 0:
+            return 0.0
+        p = 1048576.0 - adc_p
+        p = ((p - v2 / 4096.0) * 6250.0) / v1
+        v4 = c['P9'] * p * p / 2147483648.0
+        v5 = p * c['P8'] / 32768.0
+        p = p + (v4 + v5 + c['P7']) / 16.0
+        return p / 100.0  # hPa
+
+    def _raw_for_environment(self):
+        env = self._env
+        lo, hi = 0, (1 << 20) - 1
+        for _ in range(34):
+            mid = (lo + hi) >> 1
+            if self._comp_t(mid)[0] < env['temperature']:
+                lo = mid + 1
+            else:
+                hi = mid
+        adc_t = (lo + hi) >> 1
+        fine = self._comp_t(adc_t)[1]
+        lo, hi = 0, (1 << 20) - 1
+        for _ in range(34):
+            mid = (lo + hi) >> 1
+            if self._comp_p(mid, fine) > env['pressure']:
+                lo = mid + 1
+            else:
+                hi = mid
+        adc_p = (lo + hi) >> 1
+        hum = _clamp(env['humidity'], 0.0, 100.0)
+        adc_h = int(round(16384.0 + hum * 40960.0 / 100.0))
+        return (_clamp(adc_t, 0, 0xFFFFF), _clamp(adc_p, 0, 0xFFFFF), _clamp(adc_h, 0, 0xFFFF))
+
+    def _measure(self) -> None:
+        adc_t, adc_p, adc_h = self._raw_for_environment()
+        d = self._data
+        d[0] = (adc_p >> 12) & 0xFF
+        d[1] = (adc_p >> 4) & 0xFF
+        d[2] = (adc_p & 0x0F) << 4
+        d[3] = (adc_t >> 12) & 0xFF
+        d[4] = (adc_t >> 4) & 0xFF
+        d[5] = (adc_t & 0x0F) << 4
+        d[6] = (adc_h >> 8) & 0xFF
+        d[7] = adc_h & 0xFF
+
+    def _mode(self) -> int:
+        return self.regs[0xF4] & 0x03
+
+    def _write_register(self, reg: int, value: int) -> None:
+        if reg == 0xE0:
+            if value == 0xB6:
+                self._init_registers()
+                self.ptr_pending = True
+            return
+        if reg in (0xF2, 0xF4, 0xF5):
+            self.regs[reg] = value & 0xFF
+            mode = self.regs[0xF4] & 0x03
+            if reg == 0xF4:
+                if mode == 0:
+                    return
+                self._measure()
+                if mode == 1:
+                    self.regs[0xF4] &= ~0x03
+            elif mode != 0:
+                self._measure()
+
+    def handle_event(self, event: int) -> int:
+        op = event & 0xFF
+        data = (event >> 8) & 0xFF
+        if op == I2C_START_SEND:
+            self.ptr_pending = True
+            return 0
+        if op == I2C_START_RECV:
+            if self._mode() != 0:
+                self._measure()
+            return 0
+        if op == I2C_WRITE:
+            if self.ptr_pending:
+                self.ptr = data
+                self.ptr_pending = False
+            else:
+                self._write_register(self.ptr, data)
+                self.ptr = (self.ptr + 1) & 0xFF
+            return 0
+        if op == I2C_READ:
+            reg = self.ptr
+            self.ptr = (reg + 1) & 0xFF
+            if 0xF7 <= reg <= 0xFE:
+                if self._mode() != 0:
+                    self._measure()
+                return self._data[reg - 0xF7]
+            if reg == 0xF3:
+                return 0
+            return self.regs[reg]
+        return 0
+
+
+def bme280_slave(record: dict):
+    slave = BME280Slave(int(record.get('addr', 0x76)))
+    slave.update(**record)
+    return slave
+
+
 # ── DS1307 / DS3231 Real-Time Clock ──────────────────────────────────────────
 
 # What the two clock chips do with a byte written to them, as tables. They are

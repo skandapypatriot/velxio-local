@@ -26,6 +26,12 @@ def _slugify(name: str) -> str:
 
 def _row_to_project(row) -> dict[str, Any]:
     d = dict(row)
+    pio_meta = None
+    if d.get("pio_json"):
+        try:
+            pio_meta = json.loads(d["pio_json"])
+        except ValueError:
+            pio_meta = None
     return {
         "id": d["id"],
         "name": d["name"],
@@ -41,6 +47,7 @@ def _row_to_project(row) -> dict[str, Any]:
         "wires_json": d["wires_json"],
         "boards_json": d["boards_json"],
         "libraries_json": d["libraries_json"],
+        "pio": pio_meta,
         "owner_username": OWNER,
         "created_at": d["created_at"],
         "updated_at": d["updated_at"],
@@ -136,12 +143,14 @@ class LocalStore:
         ts = now_iso()
         files = data.get("files") or []
         with db.session(self.db_file) as conn:
+            pio_raw = data.get("pio")
+            pio_json = json.dumps(pio_raw) if isinstance(pio_raw, (dict, list)) else pio_raw
             conn.execute(
                 """INSERT INTO projects(
                     id,name,slug,description,visibility,is_public,board_type,files_json,
                     file_groups_json,code,components_json,wires_json,boards_json,libraries_json,
-                    created_at,updated_at
-                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    pio_json,created_at,updated_at
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     pid,
                     name,
@@ -157,6 +166,7 @@ class LocalStore:
                     _as_text(data.get("wires_json"), "[]"),
                     _as_text(data.get("boards_json"), "[]"),
                     data.get("libraries_json"),
+                    pio_json,
                     ts,
                     ts,
                 ),
@@ -190,9 +200,12 @@ class LocalStore:
             ("wires_json", "wires_json"),
             ("boards_json", "boards_json"),
             ("libraries_json", "libraries_json"),
+            ("pio", "pio_json"),
         ):
             if key in data:
-                if key in ("files", "file_groups") or key.endswith("_json"):
+                if key == "pio":
+                    fields[col] = json.dumps(data[key]) if isinstance(data[key], (dict, list)) else data[key]
+                elif key in ("files", "file_groups") or key.endswith("_json"):
                     fields[col] = _as_text(data[key], "[]")
                 else:
                     fields[col] = str(data[key])

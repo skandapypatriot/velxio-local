@@ -9,8 +9,13 @@ Usage:
     velxio datasheet fetch <id> | --components id1,id2 | --all
     velxio datasheet verify
     velxio bom <components.json> [-o out.csv]
-    velxio compile <sketch.ino> [--board arduino:avr:uno] [-o out]
+    velxio compile <sketch.ino|platformio.ini|project dir> [--board arduino:avr:uno] [-o out]
+    velxio pio status | import <project dir> | compile <project dir> [--env NAME]
     velxio mcp            (stdio MCP server)
+
+The executable also runs bundled PlatformIO support commands internally:
+``velxio _pio ...`` runs PlatformIO Core and ``velxio <script.py> ...`` runs a
+Python script (the SCons build tool) with the bundled interpreter.
 """
 from __future__ import annotations
 
@@ -172,34 +177,86 @@ def cmd_bom(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_compile(args: argparse.Namespace) -> int:
-    from app.local import toolchains
-
-    toolchains.configure_env()
-    from app.services.arduino_cli import ArduinoCLIService
-
-    src = Path(args.file)
-    if not src.is_file():
-        print(f"file not found: {src}", file=sys.stderr)
-        return 2
-    files = [{"name": src.name, "content": src.read_text(encoding="utf-8", errors="replace")}]
-    parent = src.parent
-    for extra in parent.iterdir():
-        if extra.is_file() and extra.suffix in (".h", ".hpp", ".c", ".cpp") and extra.name != src.name:
-            files.append({"name": extra.name, "content": extra.read_text(encoding="utf-8", errors="replace")})
-    result = asyncio.run(ArduinoCLIService().compile(files, args.board))
+def _print_compile_result(result: dict, output: str | None) -> int:
     ok = bool(result.get("success"))
     if not ok:
         print(result.get("error") or result.get("stderr") or "compile failed", file=sys.stderr)
-        print(result.get("stdout") or "", file=sys.stderr)
+        if result.get("stdout"):
+            print(result.get("stdout") or "", file=sys.stderr)
         return 1
     payload = result.get("hex_content") or result.get("binary_content") or ""
-    if args.output:
-        Path(args.output).write_text(payload, encoding="utf-8")
-        print(f"compiled ok -> {args.output}")
+    if output:
+        Path(output).write_text(payload, encoding="utf-8")
+        print(f"compiled ok -> {output}")
     else:
-        print(json.dumps({k: result.get(k) for k in ("success", "hex_content", "binary_content", "binary_type", "stdout", "stderr")}, indent=2))
+        keys = ("success", "hex_content", "binary_content", "binary_type", "uf2_content", "stdout", "stderr", "compiler", "pio_env", "cached")
+        print(json.dumps({k: result.get(k) for k in keys}, indent=2))
     return 0
+
+
+def cmd_compile(args: argparse.Namespace) -> int:
+    from app.local import pio, toolchains
+
+    toolchains.configure_env()
+    src = Path(args.file)
+    if src.is_dir():
+        return _print_compile_result(
+            pio.compile_project(src, env=getattr(args, "env", None), force=getattr(args, "force", False)),
+            args.output,
+        )
+    if src.name == "platformio.ini" and src.is_file():
+        return _print_compile_result(
+            pio.compile_project(src.parent, env=getattr(args, "env", None), force=getattr(args, "force", False)),
+            args.output,
+        )
+    if not src.is_file():
+        print(f"file not found: {src}", file=sys.stderr)
+        return 2
+    parent = src.parent
+    files = [{"name": src.name, "content": src.read_text(encoding="utf-8", errors="replace")}]
+    for extra in parent.iterdir():
+        if extra.is_file() and extra.suffix in (".h", ".hpp", ".c", ".cpp", ".ino") and extra.name != src.name:
+            files.append({"name": extra.name, "content": extra.read_text(encoding="utf-8", errors="replace")})
+    # A sketch inside a PlatformIO project: build the project itself.
+    root = pio.find_project_root(parent)
+    if root is not None:
+        return _print_compile_result(
+            pio.compile_project(root, env=getattr(args, "env", None), force=getattr(args, "force", False)),
+            args.output,
+        )
+    # PIO-first: build a temporary PlatformIO project when PlatformIO is ready.
+    pio_result = (
+        pio.compile_files(files, args.board, force=getattr(args, "force", False))
+        if pio.pio_first_enabled()
+        else None
+    )
+    if pio_result is not None and (pio_result.get("success") or "not bundled" not in (pio_result.get("error") or "").lower()):
+        return _print_compile_result(pio_result, args.output)
+    from app.services.arduino_cli import ArduinoCLIService
+
+    result = asyncio.run(ArduinoCLIService().compile(files, args.board))
+    return _print_compile_result(result, args.output)
+
+
+def cmd_pio(args: argparse.Namespace) -> int:
+    from app.local import pio, toolchains
+
+    toolchains.configure_env()
+    if args.pio_cmd == "status":
+        print(json.dumps(pio.status(), indent=2))
+        return 0
+    if args.pio_cmd == "import":
+        result = pio.import_project_dir(args.dir, env=args.env, name=args.name)
+        if not result.get("ok"):
+            print(result.get("error") or "import failed", file=sys.stderr)
+            return 1
+        print(json.dumps(result, indent=2))
+        return 0
+    if args.pio_cmd == "compile":
+        return _print_compile_result(
+            pio.compile_project(args.dir, env=args.env, force=args.force), args.output
+        )
+    return 2
 
 
 def cmd_mcp(_args: argparse.Namespace) -> int:
@@ -246,20 +303,89 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("-o", "--output")
     s.set_defaults(func=cmd_bom)
 
-    s = sub.add_parser("compile", help="Compile a sketch headlessly")
+    s = sub.add_parser("compile", help="Compile a sketch or PlatformIO project headlessly")
     s.add_argument("file")
     s.add_argument("--board", default="arduino:avr:uno")
+    s.add_argument("--env", default=None)
+    s.add_argument("--force", action="store_true")
     s.add_argument("-o", "--output")
     s.set_defaults(func=cmd_compile)
+
+    s = sub.add_parser("pio", help="PlatformIO project import and compile")
+    pio_sub = s.add_subparsers(dest="pio_cmd", required=True)
+    ps = pio_sub.add_parser("status", help="Show the PlatformIO runtime status")
+    ps.set_defaults(func=cmd_pio)
+    ps = pio_sub.add_parser("import", help="Inspect a PlatformIO project folder")
+    ps.add_argument("dir")
+    ps.add_argument("--env", default=None)
+    ps.add_argument("--name", default=None)
+    ps.set_defaults(func=cmd_pio)
+    ps = pio_sub.add_parser("compile", help="Compile a PlatformIO project folder")
+    ps.add_argument("dir")
+    ps.add_argument("--env", default=None)
+    ps.add_argument("--force", action="store_true")
+    ps.add_argument("-o", "--output")
+    ps.set_defaults(func=cmd_pio)
 
     s = sub.add_parser("mcp", help="Run the local MCP server (stdio)")
     s.set_defaults(func=cmd_mcp)
     return p
 
 
+def _dispatch_embedded(argv: list[str]) -> int | None:
+    """Run bundled Python tool support commands (frozen executable).
+
+    PlatformIO Core is run as ``velxio _pio <pio args>`` and its SCons build
+    tool as ``velxio <path/to/scons.py> <args>`` (PYTHONEXEPATH points at the
+    executable). Returns None when the arguments are normal velxio commands.
+    """
+    if not argv:
+        return None
+    first = argv[0]
+    if first == "_pio":
+        os.environ.setdefault("PLATFORMIO_NO_ANSI", "1")
+        try:
+            from platformio.__main__ import cli as pio_cli
+        except Exception as exc:  # pragma: no cover - bundle problem
+            print(f"[velxio] PlatformIO Core is not bundled: {exc}", file=sys.stderr)
+            return 1
+        sys.argv = ["pio", *argv[1:]]
+        try:
+            pio_cli()
+            return 0
+        except SystemExit as exc:
+            code = exc.code
+            return int(code) if isinstance(code, int) else (0 if code is None else 1)
+    if first == "-m" and len(argv) >= 2:
+        import runpy
+
+        module, rest = argv[1], argv[2:]
+        sys.argv = [module, *rest]
+        try:
+            runpy.run_module(module, run_name="__main__", alter_sys=True)
+            return 0
+        except SystemExit as exc:
+            code = exc.code
+            return int(code) if isinstance(code, int) else (0 if code is None else 1)
+    if first.lower().endswith(".py") and Path(first).is_file():
+        import runpy
+
+        sys.argv = [first, *argv[1:]]
+        try:
+            runpy.run_path(first, run_name="__main__")
+            return 0
+        except SystemExit as exc:
+            code = exc.code
+            return int(code) if isinstance(code, int) else (0 if code is None else 1)
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    known = {"serve", "status", "adapters", "datasheet", "bom", "compile", "mcp"}
+    embedded = _dispatch_embedded(argv)
+    if embedded is not None:
+        return embedded
+    known = {"serve", "status", "adapters", "datasheet", "bom", "compile", "mcp", "pio"}
     if not argv:
         # No arguments: start the single-port server and open the browser.
         argv = ["serve"]

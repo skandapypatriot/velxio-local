@@ -20,6 +20,32 @@ Velxio exposes a [Model Context Protocol](https://modelcontextprotocol.io/) (MCP
 | `create_circuit` | Create a new circuit definition |
 | `update_circuit` | Merge changes into an existing circuit |
 | `generate_code_files` | Generate starter `.ino` code from a circuit |
+| `pio_status` | PlatformIO runtime: system or bundled, platforms, boards |
+| `import_platformio_project` | Import a PlatformIO project folder/zips/files (`platformio.ini`, `src/`, `lib/`) |
+| `compile_platformio_project` | Compile a PlatformIO project with `pio run` (reuses `.pio/build`) |
+| `build_circuit` | Build a whole circuit + files, save it, compile and return the simulation snapshot |
+
+### PlatformIO tools (local build)
+
+`build_circuit` lets an agent do the full job in one call:
+
+```json
+{
+  "tool": "build_circuit",
+  "arguments": {
+    "name": "agent blink",
+    "board_fqbn": "esp32:esp32:esp32",
+    "components": [{"id": "led1", "type": "wokwi-led", "left": 200, "top": 100, "attrs": {"color": "red"}}],
+    "connections": [{"from_part": "esp32", "from_pin": "2", "to_part": "led1", "to_pin": "A", "color": "green"}],
+    "files": [{"name": "platformio.ini", "content": "[env:esp32dev]\nplatform = espressif32\nboard = esp32dev\nframework = arduino\n"}, {"name": "src/main.cpp", "content": "#include <Arduino.h>\nvoid setup(){pinMode(2,OUTPUT);}\nvoid loop(){}\n"}]
+  }
+}
+```
+
+It returns `project_id`, the `simulation` snapshot (boards, fileGroups,
+components, wires) and the `compile` result. Open the saved project from the
+Local panel to run it. Use `pio_project_id` or `pio_path` to build an existing
+PlatformIO project instead of `files`.
 
 ---
 
@@ -285,8 +311,9 @@ Velxio circuits are plain JSON objects:
 
 ## Sandboxing & Limits
 
-- Compilation runs in a **temporary directory** cleaned up after each call.
-- arduino-cli is invoked as a **subprocess** with no elevated privileges.
+- Compilation of loose files runs in a **temporary directory** cleaned up after each call. An imported PlatformIO project folder is compiled in place so VS Code edits are seen.
+- PlatformIO (and the legacy arduino-cli path) is invoked as a **subprocess** with no elevated privileges.
+- PlatformIO limits: only `framework = arduino`; bundled platforms `atmelavr`, `espressif32`, `raspberrypi`; one env at a time; `lib_deps` need the registry or cache. See `docs/PIO.md`.
 - There is no explicit CPU/memory timeout in the default configuration. For production deployments, set `COMPILATION_TIMEOUT_SECONDS` in the environment and enforce it at the process level.
 
 ---

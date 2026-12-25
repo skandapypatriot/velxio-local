@@ -3,7 +3,7 @@
  * libraries, chips, AI (BYOK/Ollama), exports, adapters and status.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { localService, type DatasheetEntry, type LocalProject, type LocalStatus } from '../services/localService';
+import { localService, type DatasheetEntry, type LocalProject, type LocalStatus, type PioImportResult } from '../services/localService';
 import { buildVlxPayload } from '../utils/vlxFile';
 import { useSimulatorStore } from '../store/useSimulatorStore';
 import { useProjectStore } from '../store/useProjectStore';
@@ -30,17 +30,36 @@ function loadLocalProjectIntoCanvas(proj: LocalProject) {
   const safe = <T,>(raw: string | undefined, fallback: T): T => {
     try { return raw ? (JSON.parse(raw) as T) : fallback; } catch { return fallback; }
   };
-  const boards = safe<unknown[]>(proj.boards_json, []);
-  const fileGroups = safe<Record<string, Array<{ name: string; content: string }>>>(proj.file_groups_json, {});
+  const boards = safe<Array<Record<string, unknown>>>(proj.boards_json, []);
+  let fileGroups = safe<Record<string, Array<{ name: string; content: string }>>>(proj.file_groups_json, {});
   const components = safe<unknown[]>(proj.components_json, []);
   const wires = safe<unknown[]>(proj.wires_json, []);
+  const files = safe<Array<{ name: string; content: string }>>(proj.files_json, []);
+  if (!Object.keys(fileGroups).length && files.length) {
+    const gid = String(boards[0]?.activeFileGroupId ?? 'group-board');
+    fileGroups = { [gid]: files };
+  }
+  const activeBoardId = boards[0]?.id ? String(boards[0].id) : null;
   const sim = useSimulatorStore.getState() as unknown as {
     loadProjectState: (s: Record<string, unknown>) => void;
   };
-  useProjectStore.getState().clearCurrentProject?.();
+  const projectStore = useProjectStore.getState();
+  projectStore.clearCurrentProject?.();
   if (typeof sim.loadProjectState === 'function') {
-    sim.loadProjectState({ boards, fileGroups, components, wires, activeBoardId: null });
+    sim.loadProjectState({ boards, fileGroups, components, wires, activeBoardId });
   }
+  // Mark this local project as the current project so compile requests carry
+  // its id. The backend then builds the linked PlatformIO folder on disk
+  // (VS Code edits included) instead of the editor copy.
+  projectStore.setCurrentProject?.({
+    id: proj.id,
+    slug: proj.slug,
+    ownerUsername: 'local',
+    isPublic: false,
+    visibility: 'private',
+    localId: proj.id,
+    name: proj.name,
+  } as never);
 }
 
 export function LocalPanel() {
@@ -59,7 +78,11 @@ export function LocalPanel() {
   const [models, setModels] = useState<string[]>([]);
   const [chatInput, setChatInput] = useState('');
   const [chatLog, setChatLog] = useState<Array<{ role: string; content: string }>>([]);
+  const [pioPath, setPioPath] = useState('');
+  const [pioEnv, setPioEnv] = useState('');
+  const [pioResult, setPioResult] = useState<PioImportResult | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const pioZipRef = useRef<HTMLInputElement>(null);
 
   const guard = useCallback(async (fn: () => Promise<void>) => {
     setBusy(true);
@@ -106,6 +129,23 @@ export function LocalPanel() {
         const created = await localService.createProject({ name, visibility: 'private', board_type: payload.boards[0]?.boardKind ?? 'arduino-uno', ...fields });
         (useProjectStore.getState() as unknown as { setCurrentProject?: (p: unknown) => void }).setCurrentProject?.({ ...current, localId: created.id, name: created.name });
       }
+      setProjects(await localService.listProjects());
+    });
+
+  const importPioFolder = () =>
+    guard(async () => {
+      if (!pioPath.trim()) throw new Error('Enter the folder of a PlatformIO project (the one with platformio.ini)');
+      const res = await localService.pioImport({ path: pioPath.trim(), env: pioEnv.trim() || undefined });
+      setPioResult(res);
+      if (res.project) loadLocalProjectIntoCanvas(res.project);
+      setProjects(await localService.listProjects());
+    });
+
+  const importPioZip = (file: File) =>
+    guard(async () => {
+      const res = await localService.pioImportZip(file);
+      setPioResult(res);
+      if (res.project) loadLocalProjectIntoCanvas(res.project);
       setProjects(await localService.listProjects());
     });
 
@@ -188,6 +228,12 @@ export function LocalPanel() {
                   </div>
                 ))}
                 <div style={{ opacity: 0.6 }}>Missing hardware adapters report a clear message at run time; they are never a paywall.</div>
+                {status.pio && (
+                  <div style={{ opacity: 0.8 }}>
+                    PlatformIO: {status.pio.available ? (status.pio.source === 'system' ? 'installed on this computer' : 'bundled') : 'not available'}
+                    {status.pio.platforms?.length ? ` · platforms: ${status.pio.platforms.join(', ')}` : ''}
+                  </div>
+                )}
               </>
             )}
           </>
@@ -201,6 +247,33 @@ export function LocalPanel() {
             </div>
             <div style={{ display: 'flex', gap: 6 }}>
               <button type="button" onClick={refreshProjects}>Refresh</button>
+              <button type="button" onClick={() => pioZipRef.current?.click()}>Import PlatformIO .zip</button>
+              <input
+                ref={pioZipRef}
+                type="file"
+                accept=".zip"
+                style={{ display: 'none' }}
+                onChange={(e) => { const f = e.target.files?.[0]; if (f) importPioZip(f); e.target.value = ''; }}
+              />
+            </div>
+            <div style={{ border: '1px solid #1c2836', borderRadius: 6, padding: 6, display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <strong>Import PlatformIO project</strong>
+              <input placeholder="Folder path (contains platformio.ini)" value={pioPath} onChange={(e) => setPioPath(e.target.value)} />
+              <div style={{ display: 'flex', gap: 6 }}>
+                <input placeholder="env (optional)" value={pioEnv} onChange={(e) => setPioEnv(e.target.value)} style={{ width: 110 }} />
+                <button type="button" onClick={importPioFolder}>Import folder</button>
+              </div>
+              <div style={{ opacity: 0.6 }}>Compiles in that folder. Edits saved in VS Code are picked up by Run.</div>
+              {pioResult && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                  <div>
+                    {pioResult.name} · env {pioResult.env ?? '?'} · {pioResult.supported ? 'supported' : 'cannot be simulated'}
+                  </div>
+                  {pioResult.limitations?.map((line, idx) => (
+                    <div key={idx} style={{ color: '#e2b96f' }}>• {line}</div>
+                  ))}
+                </div>
+              )}
             </div>
             {projects.map((p) => (
               <div key={p.id} style={{ display: 'flex', gap: 6, alignItems: 'center', borderBottom: '1px solid #1c2836', paddingBottom: 4 }}>

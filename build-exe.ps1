@@ -21,7 +21,7 @@ if (-not $SkipFrontend) {
 
 $Bundle = Join-Path $Root "runtime\toolchains\toolchains.zip"
 if (-not $SkipToolchains) {
-    Write-Host "==> Building bundled toolchains (arduino-cli + AVR, RP2040, ESP32 cores)"
+    Write-Host "==> Building bundled toolchains (PlatformIO Core + atmelavr, espressif32, raspberrypi platforms)"
     python "$Root\packaging\build_toolchains.py" --out $Bundle
     if ($LASTEXITCODE -ne 0) { throw "Toolchain bundle build failed" }
 } elseif (-not (Test-Path $Bundle)) {

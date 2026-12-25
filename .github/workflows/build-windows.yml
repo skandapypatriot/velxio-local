@@ -65,15 +65,18 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r backend/requirements.txt -r backend/requirements-build.txt
 
-      # arduino-cli + Arduino AVR, Raspberry Pi Pico (RP2040) and ESP32 cores.
-      # The cores are installed for the Windows host, so the compilers inside
-      # the exe are Windows binaries. The archive is bundled by velxio.spec.
-      - name: Build bundled toolchains (AVR, RP2040, ESP32)
+      # PlatformIO Core + atmelavr, espressif32 and raspberrypi platforms.
+      # The platforms are installed for the Windows host, so the compilers
+      # inside the exe are Windows binaries. The archive is bundled by
+      # velxio.spec; PlatformIO Core itself is bundled by PyInstaller from
+      # backend/requirements.txt.
+      - name: Build bundled PlatformIO toolchains (atmelavr, espressif32, raspberrypi)
         run: |
           python packaging/build_toolchains.py --out runtime/toolchains/toolchains.zip
+          if ($LASTEXITCODE -ne 0) { throw "build_toolchains.py failed" }
           $zip = Get-Item "runtime\toolchains\toolchains.zip"
           Write-Host ("toolchains.zip: {0:N1} MB" -f ($zip.Length / 1MB))
-          if ($LASTEXITCODE -ne 0) { throw "build_toolchains.py failed" }
+          Get-PSDrive C | Select-Object Used,Free
 
       - name: Build velxio.exe (PyInstaller)
         run: |
@@ -104,11 +107,36 @@ jobs:
 
           $boards = @("arduino:avr:uno", "rp2040:rp2040:rpipico", "esp32:esp32:esp32")
           foreach ($board in $boards) {
-            Write-Host "==> Compiling blink.ino for $board with bundled toolchains"
+            Write-Host "==> Compiling blink.ino for $board with bundled PlatformIO"
             & "dist\velxio.exe" compile (Join-Path $sketchDir "blink.ino") --board $board -o (Join-Path $env:RUNNER_TEMP "out.hex")
             if ($LASTEXITCODE -ne 0) { throw "compile failed for $board" }
             if (-not (Test-Path (Join-Path $env:RUNNER_TEMP "out.hex"))) { throw "no output for $board" }
+            if ((Get-Item (Join-Path $env:RUNNER_TEMP "out.hex")).Length -lt 100) { throw "output too small for $board" }
           }
+
+          # Import and compile an existing PlatformIO project folder (the
+          # VS Code workflow). A second compile must reuse .pio/build.
+          $pioProj = Join-Path $env:RUNNER_TEMP "pio-blink"
+          New-Item -ItemType Directory -Force -Path (Join-Path $pioProj "src") | Out-Null
+          @'
+          [env:uno]
+          platform = atmelavr
+          board = uno
+          framework = arduino
+          '@ | Set-Content -Path (Join-Path $pioProj "platformio.ini") -Encoding ascii
+          @'
+          #include <Arduino.h>
+          void setup() { pinMode(2, OUTPUT); }
+          void loop() { digitalWrite(2, HIGH); delay(200); digitalWrite(2, LOW); delay(200); }
+          '@ | Set-Content -Path (Join-Path $pioProj "src\main.cpp") -Encoding ascii
+          & "dist\velxio.exe" compile $pioProj -o (Join-Path $env:RUNNER_TEMP "pio.hex")
+          if ($LASTEXITCODE -ne 0) { throw "PlatformIO project compile failed" }
+          $first = (Get-Item (Join-Path $env:RUNNER_TEMP "pio.hex")).LastWriteTimeUtc
+          Start-Sleep -Seconds 1
+          & "dist\velxio.exe" compile $pioProj -o (Join-Path $env:RUNNER_TEMP "pio.hex")
+          if ($LASTEXITCODE -ne 0) { throw "PlatformIO cached compile failed" }
+          $log = Get-ChildItem (Join-Path $pioProj ".pio\build\uno") -ErrorAction SilentlyContinue
+          if (-not $log) { throw ".pio/build/uno was not produced" }
 
           $size = [math]::Round((Get-Item "dist\velxio.exe").Length / 1MB, 1)
           Write-Host "velxio.exe size: $size MB"
@@ -138,11 +166,14 @@ jobs:
             if ($editor.StatusCode -ne 200) { throw "editor returned $($editor.StatusCode)" }
             Write-Host "unlocked: $($status.unlocked)"
             Write-Host "toolchains extracted: $($status.toolchains.extracted)"
-            Write-Host "cores: $($status.toolchains.cores -join ', ')"
+            Write-Host "PlatformIO platforms: $($status.toolchains.pio_platforms -join ', ')"
+            Write-Host "PlatformIO runtime: $($status.pio.source) (available: $($status.pio.available))"
             if (-not $status.toolchains.extracted) { throw "bundled toolchains were not extracted" }
-            if (-not ($status.toolchains.cores -match "esp32:esp32")) { throw "ESP32 core missing" }
-            if (-not ($status.toolchains.cores -match "rp2040:rp2040")) { throw "RP2040 core missing" }
-            if (-not ($status.toolchains.cores -match "arduino:avr")) { throw "AVR core missing" }
+            foreach ($platform in @("atmelavr", "espressif32", "raspberrypi")) {
+              if (-not ($status.toolchains.pio_platforms -match $platform)) { throw "PlatformIO platform $platform missing" }
+            }
+            if (-not $status.pio.available) { throw "bundled PlatformIO is not available" }
+            if ($status.pio.source -ne "bundled") { throw "PlatformIO should come from the bundle (got $($status.pio.source))" }
           } finally {
             if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
           }

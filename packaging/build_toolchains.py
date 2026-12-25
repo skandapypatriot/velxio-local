@@ -1,23 +1,28 @@
 #!/usr/bin/env python3
 """Build runtime/toolchains/toolchains.zip for the single-file executable.
 
-The archive contains arduino-cli plus pre-installed Arduino cores:
+Velxio Local is PlatformIO-first. The archive contains a PlatformIO core
+directory (``platformio/``) with these platforms pre-installed for the host
+system:
 
-    arduino:avr        Arduino Uno / Nano / Mega / ATTiny boards
-    rp2040:rp2040      Raspberry Pi Pico / Pico W / RP2040 / RP2350
-    esp32:esp32        ESP32 / ESP32-S3 / ESP32-C3 Arduino sketches
+    atmelavr      Arduino Uno / Nano / Mega (framework-arduino-avr)
+    espressif32   ESP32 / ESP32-S3 / ESP32-C3 (framework-arduinoespressif32)
+    raspberrypi   Raspberry Pi Pico / Pico W (framework-arduino-pico)
 
-and every compiler / upload tool those cores use (avr-gcc, avrdude,
-arm-none-eabi-gcc, picotool, xtensa and RISC-V ESP GCC, esptool, ...).
+Every compiler, upload tool, framework and PlatformIO's own SCons build tool
+is inside the archive, so the executable compiles offline after the one-time
+extraction. PlatformIO Core itself (the Python package) is bundled by
+PyInstaller from ``backend/requirements.txt``.
 
 Usage:
     python packaging/build_toolchains.py [--out runtime/toolchains/toolchains.zip]
-                                         [--cores arduino:avr,rp2040:rp2040,esp32:esp32]
-                                         [--arduino-cli-version 1.6.1] [--keep-work]
+                                         [--platforms atmelavr,espressif32,raspberrypi]
+                                         [--keep-work]
 
-The script runs on Windows, Linux and macOS. It needs network access and a
-few GB of free disk space. The output archive is bundled by packaging/velxio.spec
-and extracted on first run by backend/app/local/toolchains.py.
+Run it with a Python that has ``platformio`` installed (``pip install -r
+backend/requirements.txt``). It needs network access and about 10 GB of free
+disk space for all three platforms. ``packaging/velxio.spec`` bundles the zip
+and ``backend/app/local/toolchains.py`` extracts it on first run.
 """
 from __future__ import annotations
 
@@ -28,147 +33,125 @@ import platform
 import shutil
 import subprocess
 import sys
-import tarfile
 import time
-import urllib.request
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_OUT = ROOT / "runtime" / "toolchains" / "toolchains.zip"
-DEFAULT_CORES = ["arduino:avr", "rp2040:rp2040", "esp32:esp32"]
-ARDUINO_CLI_VERSION = "1.6.1"
-BOARD_MANAGER_URLS = [
-    "https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json",
-    "https://espressif.github.io/arduino-esp32/package_esp32_index.json",
-]
-# Debuggers/upload helpers not used by compile. Removing them trims the
-# payload without touching any compiler or core library.
-TRIM_PATTERNS = (
-    # debuggers / JTAG helpers: compile never invokes them
-    "xtensa-esp-elf-gdb", "riscv32-esp-elf-gdb", "openocd-esp32", "pqt-openocd",
-    # ESP32 chip libraries for chips Velxio has no boards for. Velxio targets
-    # ESP32 (classic), ESP32-S3 and ESP32-C3; their libs stay.
-    "esp32s2-libs", "esp32s31-libs", "esp32c5-libs", "esp32c6-libs",
-    "esp32h2-libs", "esp32p4-libs", "esp32p4_es-libs",
+DEFAULT_PLATFORMS = ["atmelavr", "espressif32", "raspberrypi"]
+#: One tiny project per board family. Building them makes PlatformIO download
+#: the framework packages that ``pio pkg install -p`` alone does not fetch.
+WARM_BUILDS: dict[str, list[tuple[str, str]]] = {
+    "atmelavr": [("atmelavr", "uno")],
+    "espressif32": [
+        ("espressif32", "esp32dev"),
+        ("espressif32", "esp32-s3-devkitc-1"),
+        ("espressif32", "esp32-c3-devkitm-1"),
+    ],
+    "raspberrypi": [("raspberrypi", "pico")],
+}
+#: Debuggers and download caches are not needed to compile.
+TRIM_PACKAGE_PATTERNS = (
+    "gdb",
+    "tool-openocd",
+    "tool-mklittlefs",
+    "tool-mkspiffs",
 )
+BLINK = """#include <Arduino.h>
+void setup() { pinMode(LED_BUILTIN, OUTPUT); }
+void loop() { digitalWrite(LED_BUILTIN, HIGH); delay(200); digitalWrite(LED_BUILTIN, LOW); delay(200); }
+"""
 
 
 def _exe(name: str) -> str:
     return name + (".exe" if os.name == "nt" else "")
 
 
-def _cli_asset_url(version: str) -> tuple[str, str]:
-    """(asset filename, URL) of arduino-cli for this platform."""
-    system = platform.system().lower()
-    if system == "windows":
-        asset = f"arduino-cli_{version}_Windows_64bit.zip"
-        ext = "zip"
-    elif system == "darwin":
-        asset = f"arduino-cli_{version}_macOS_64bit.tar.gz"
-        ext = "tar.gz"
-    else:
-        asset = f"arduino-cli_{version}_Linux_64bit.tar.gz"
-        ext = "tar.gz"
-    url = f"https://github.com/arduino/arduino-cli/releases/download/v{version}/{asset}"
-    return ext, url
+def _run(cmd: list[str], env: dict[str, str], *, label: str, cwd: Path | None = None) -> str:
+    print(f"[toolchains] {label}: {' '.join(cmd)}", flush=True)
+    proc = subprocess.run(
+        cmd,
+        env=env,
+        cwd=str(cwd) if cwd else None,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        errors="replace",
+    )
+    tail = "\n".join((proc.stdout or "").splitlines()[-12:])
+    if tail:
+        print(tail, flush=True)
+    if proc.returncode != 0:
+        raise SystemExit(f"[toolchains] {label} failed with exit code {proc.returncode}")
+    return proc.stdout or ""
 
 
-def _download(url: str, dest: Path, retries: int = 3) -> None:
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    for attempt in range(1, retries + 1):
-        try:
-            print(f"[toolchains] downloading {url}")
-            req = urllib.request.Request(url, headers={"User-Agent": "velxio-toolchain-builder"})
-            with urllib.request.urlopen(req, timeout=120) as resp, open(dest, "wb") as fh:
-                shutil.copyfileobj(resp, fh, length=1024 * 1024)
-            if dest.stat().st_size == 0:
-                raise RuntimeError("empty download")
-            return
-        except Exception as exc:
-            if attempt == retries:
-                raise
-            print(f"[toolchains] download failed ({exc}); retry {attempt}/{retries}")
-            time.sleep(3 * attempt)
+def _pio_version(env: dict[str, str]) -> str:
+    try:
+        out = subprocess.run(
+            [sys.executable, "-m", "platformio", "--version"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        text = (out.stdout or out.stderr or "").strip()
+        for token in text.replace(",", " ").split():
+            if token[:1].isdigit():
+                return token
+        return text
+    except Exception:
+        return ""
 
 
-def _install_arduino_cli(version: str, out_dir: Path) -> Path:
-    ext, url = _cli_asset_url(version)
-    cache = out_dir.parent / "cache"
-    cache.mkdir(parents=True, exist_ok=True)
-    archive = cache / url.rsplit("/", 1)[1]
-    if not archive.is_file():
-        _download(url, archive)
-    cli_dir = out_dir / "arduino-cli"
-    cli_dir.mkdir(parents=True, exist_ok=True)
-    if ext == "zip":
-        with zipfile.ZipFile(archive) as zf:
-            for info in zf.infolist():
-                if Path(info.filename).name.lower() == "arduino-cli.exe":
-                    with zf.open(info) as src, open(cli_dir / "arduino-cli.exe", "wb") as dst:
-                        shutil.copyfileobj(src, dst)
-    else:
-        with tarfile.open(archive, "r:gz") as tf:
-            for member in tf.getmembers():
-                if Path(member.name).name == "arduino-cli" and member.isfile():
-                    src = tf.extractfile(member)
-                    assert src is not None
-                    with open(cli_dir / "arduino-cli", "wb") as dst:
-                        shutil.copyfileobj(src, dst)
-    cli = cli_dir / _exe("arduino-cli")
-    if not cli.is_file():
-        raise RuntimeError(f"arduino-cli binary not found in {archive.name}")
-    if os.name != "nt":
-        cli.chmod(0o755)
-    return cli
+def _warm_build(platform_name: str, board: str, work: Path, env: dict[str, str]) -> None:
+    sample = work / f"sample-{board}"
+    if sample.exists():
+        shutil.rmtree(sample, ignore_errors=True)
+    (sample / "src").mkdir(parents=True)
+    (sample / "platformio.ini").write_text(
+        f"[env:{board}]\nplatform = {platform_name}\nboard = {board}\nframework = arduino\n",
+        encoding="utf-8",
+    )
+    (sample / "src" / "main.cpp").write_text(BLINK, encoding="utf-8")
+    # ESP32-C3 has no LED_BUILTIN in every core version; use pin 2 when needed.
+    if "esp32" in board:
+        (sample / "src" / "main.cpp").write_text(
+            "#include <Arduino.h>\nvoid setup() { pinMode(2, OUTPUT); }\n"
+            "void loop() { digitalWrite(2, HIGH); delay(200); digitalWrite(2, LOW); delay(200); }\n",
+            encoding="utf-8",
+        )
+    _run(
+        [sys.executable, "-m", "platformio", "run", "-d", str(sample), "-e", board],
+        env,
+        label=f"warm build {platform_name}/{board}",
+    )
 
 
-def _run(cmd: list[str], env: dict[str, str], *, label: str, retries: int = 2) -> None:
-    for attempt in range(1, retries + 1):
-        print(f"[toolchains] {label}: {' '.join(cmd)}", flush=True)
-        proc = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        if proc.returncode == 0:
-            for line in (proc.stdout or "").splitlines()[-5:]:
-                print(f"    {line}")
-            return
-        print((proc.stdout or "")[-4000:], flush=True)
-        if attempt == retries:
-            raise SystemExit(f"[toolchains] {label} failed with exit code {proc.returncode}")
-        print(f"[toolchains] {label} failed; retry {attempt}/{retries}")
-        time.sleep(5 * attempt)
+def _trim(core: Path) -> None:
+    packages = core / "packages"
+    if packages.is_dir():
+        for pkg in list(packages.iterdir()):
+            name = pkg.name.lower()
+            if any(p in name for p in TRIM_PACKAGE_PATTERNS):
+                print(f"[toolchains] trimming unused package {pkg.name}")
+                shutil.rmtree(pkg, ignore_errors=True)
+    # Download cache and PlatformIO state are not needed at runtime.
+    for name in (".cache", "appstate.json"):
+        path = core / name
+        if path.is_dir():
+            shutil.rmtree(path, ignore_errors=True)
+        elif path.is_file():
+            path.unlink(missing_ok=True)
 
 
-def _trim(data_dir: Path) -> None:
-    packages = data_dir / "packages"
-    if not packages.is_dir():
-        return
-    for vendor in packages.iterdir():
-        tools = vendor / "tools"
-        if not tools.is_dir():
-            continue
-        for tool in list(tools.iterdir()):
-            if any(pattern in tool.name.lower() for pattern in TRIM_PATTERNS):
-                print(f"[toolchains] trimming unused tool {vendor.name}:{tool.name}")
-                shutil.rmtree(tool, ignore_errors=True)
-
-
-def _cores_from_tree(data_dir: Path) -> list[str]:
-    cores: list[str] = []
-    packages = data_dir / "packages"
-    if not packages.is_dir():
-        return cores
-    for vendor in sorted(packages.iterdir()):
-        hardware = vendor / "hardware"
-        if not hardware.is_dir():
-            continue
-        for arch in sorted(hardware.iterdir()):
-            if not arch.is_dir():
-                continue
-            for version in sorted(arch.iterdir()):
-                if version.is_dir():
-                    cores.append(f"{vendor.name}:{arch.name}@{version.name}")
-    return cores
+def _installed_platforms(core: Path) -> list[str]:
+    pdir = core / "platforms"
+    if not pdir.is_dir():
+        return []
+    return sorted(p.name for p in pdir.iterdir() if p.is_dir())
 
 
 def _find_7zip() -> str | None:
@@ -210,52 +193,55 @@ def _zip_with_python(out_zip: Path, src_dir: Path) -> None:
                 print(f"[toolchains]   {last_report}% ({done // (1024 * 1024)} MB / {total // (1024 * 1024)} MB)", flush=True)
 
 
-def build(out_zip: Path, cores: list[str], cli_version: str, *, keep_work: bool = False) -> Path:
+def build(out_zip: Path, platforms: list[str], *, keep_work: bool = False) -> Path:
     out_zip = out_zip.resolve()
     work_root = out_zip.parent.parent.parent / "build" / "toolchains"
     if work_root.exists():
         shutil.rmtree(work_root, ignore_errors=True)
     stage = work_root / "stage"
     stage.mkdir(parents=True)
-    data_dir = stage / "arduino-data"
-    downloads_dir = stage / "arduino-downloads"
-    user_dir = stage / "arduino-user"
-    for d in (data_dir, downloads_dir, user_dir):
-        d.mkdir(parents=True, exist_ok=True)
+    core = stage / "platformio"
+    core.mkdir(parents=True)
 
-    cli = _install_arduino_cli(cli_version, stage)
-    (data_dir / "arduino-cli.yaml").write_text(
-        "board_manager:\n  additional_urls:\n" + "".join(f"    - {u}\n" for u in BOARD_MANAGER_URLS),
-        encoding="utf-8",
-    )
+    env = os.environ.copy()
+    env["PLATFORMIO_CORE_DIR"] = str(core)
+    env["PLATFORMIO_NO_ANSI"] = "1"
+    env["PLATFORMIO_SETTING_CHECK_PLATFORMIO_INTERVAL"] = "999999"
+    env["PLATFORMIO_SETTING_ENABLE_TELEMETRY"] = "No"
+    env["PLATFORMIO_SETTING_ENABLE_UPDATE_CHECK"] = "No"
 
-    env = dict(os.environ)
-    env["ARDUINO_DIRECTORIES_DATA"] = str(data_dir)
-    env["ARDUINO_DIRECTORIES_DOWNLOADS"] = str(downloads_dir)
-    env["ARDUINO_DIRECTORIES_USER"] = str(user_dir)
-    env["PATH"] = str(cli.parent) + os.pathsep + env.get("PATH", "")
-    env.setdefault("ARDUINO_UPDATER_ENABLE_NOTIFICATION", "false")
+    version = _pio_version(env)
+    if not version:
+        raise SystemExit(
+            "[toolchains] PlatformIO Core is not available. Run "
+            "`pip install -r backend/requirements.txt` first."
+        )
+    print(f"[toolchains] PlatformIO Core {version}; platforms: {', '.join(platforms)}", flush=True)
 
-    _run([str(cli), "version"], env, label="arduino-cli version")
-    _run([str(cli), "core", "update-index"], env, label="update index")
-    for core in cores:
-        _run([str(cli), "core", "install", core], env, label=f"install {core}")
+    for platform_name in platforms:
+        _run(
+            [sys.executable, "-m", "platformio", "pkg", "install", "-g", "-p", platform_name],
+            env,
+            label=f"install platform {platform_name}",
+        )
+    for platform_name in platforms:
+        for plat, board in WARM_BUILDS.get(platform_name, []):
+            _warm_build(plat, board, work_root, env)
 
-    _trim(data_dir)
-    # Drop archives and scratch dirs: only the installed tree is needed.
-    shutil.rmtree(downloads_dir, ignore_errors=True)
-    for scratch in ("tmp", "staging"):
-        shutil.rmtree(data_dir / scratch, ignore_errors=True)
-    for leftover in list(stage.glob("*.tar.*")) + list(stage.glob("*.zip")):
-        leftover.unlink()
-
-    installed = _cores_from_tree(data_dir)
+    _trim(core)
+    installed = _installed_platforms(core)
     manifest = {
-        "version": 1,
-        "arduino_cli": cli_version,
-        "cores": installed,
-        "platform": f"{platform.system().lower()}-{platform.machine().lower()}",
-        "built_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "version": 2,
+        "pio": version,
+        "platforms": installed,
+        "boards": [b for p in installed for _, b in WARM_BUILDS.get(p, [])],
+        "cores": [],
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "host": {
+            "system": platform.system(),
+            "machine": platform.machine(),
+            "python": platform.python_version(),
+        },
     }
     (stage / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
@@ -267,23 +253,28 @@ def build(out_zip: Path, cores: list[str], cli_version: str, *, keep_work: bool 
         _zip_with_7zip(sevenzip, out_zip, stage)
     else:
         _zip_with_python(out_zip, stage)
-
     size_mb = out_zip.stat().st_size / (1024 * 1024)
-    print(f"[toolchains] wrote {out_zip} ({size_mb:.1f} MB), cores: {', '.join(installed)}")
+    print(f"[toolchains] wrote {out_zip} ({size_mb:.1f} MB), platforms: {', '.join(installed)}")
     if not keep_work:
         shutil.rmtree(work_root, ignore_errors=True)
     return out_zip
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--out", default=str(DEFAULT_OUT), help="output zip path")
-    parser.add_argument("--cores", default=",".join(DEFAULT_CORES), help="comma-separated core ids")
-    parser.add_argument("--arduino-cli-version", default=ARDUINO_CLI_VERSION)
-    parser.add_argument("--keep-work", action="store_true", help="keep the staging directory")
+    parser = argparse.ArgumentParser(description="Build the bundled PlatformIO toolchains archive")
+    parser.add_argument("--out", default=str(DEFAULT_OUT), help="Output zip path")
+    parser.add_argument(
+        "--platforms",
+        default=",".join(DEFAULT_PLATFORMS),
+        help="Comma-separated PlatformIO platforms (default: atmelavr,espressif32,raspberrypi)",
+    )
+    parser.add_argument("--keep-work", action="store_true", help="Keep the staging folder")
     args = parser.parse_args(argv)
-    cores = [c.strip() for c in args.cores.split(",") if c.strip()]
-    build(Path(args.out), cores, args.arduino_cli_version, keep_work=args.keep_work)
+    platforms = [p.strip() for p in args.platforms.split(",") if p.strip()]
+    unknown = [p for p in platforms if p not in WARM_BUILDS]
+    if unknown:
+        parser.error(f"unknown platforms: {', '.join(unknown)} (known: {', '.join(WARM_BUILDS)})")
+    build(Path(args.out), platforms, keep_work=args.keep_work)
     return 0
 
 

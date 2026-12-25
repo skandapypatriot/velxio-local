@@ -122,6 +122,8 @@ async def simulation_websocket(websocket: WebSocket, client_id: str):
                 try:
                     firmware_b64 = msg_data.get('firmware_b64')
                     sensors      = msg_data.get('sensors', [])
+                    initial_adc  = msg_data.get('adc', [])
+                    initial_pins = msg_data.get('pins', [])
                     wifi_enabled = bool(msg_data.get('wifi_enabled', False))
                     # Who is on the board's SPI bus and how each one is selected
                     # (project board-buses-2026-09, F4). It rides with the start so
@@ -140,7 +142,7 @@ async def simulation_websocket(websocket: WebSocket, client_id: str):
                         await esp_lib_manager.start_instance(
                             client_id, board, qemu_callback, firmware_b64, sensors,
                             wifi_enabled=wifi_enabled, wifi_hostfwd_port=wifi_hostfwd_port,
-                            bus_map=bus_map)
+                            bus_map=bus_map, adc=initial_adc, pins=initial_pins)
                     else:
                         from app.local import adapters as local_adapters
                         esp_info = local_adapters.detect()['esp32']

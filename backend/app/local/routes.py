@@ -6,7 +6,7 @@ from typing import Any
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 
-from app.local import adapters, paths, toolchains
+from app.local import adapters, paths, pio, toolchains
 from app.local.ai import AIError, AIService
 from app.local.datasheets import DatasheetError, DatasheetService
 from app.local.exports import components_to_bom_csv
@@ -39,6 +39,7 @@ def local_status() -> dict[str, Any]:
         "datasheets_total": len(ds.list_docs()),
         "adapters": info,
         "toolchains": toolchains.status(),
+        "pio": pio.status(),
     }
 
 
@@ -268,6 +269,94 @@ def get_serial_logs(limit: int = 200, board_id: str | None = None) -> list[dict[
 @router.post("/serial-logs")
 def add_serial_log(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
     return get_store().add_serial_log(payload.get("board_id"), str(payload.get("text") or ""))
+
+
+# ── PlatformIO projects ───────────────────────────────────────────────────────
+@router.get("/pio/status")
+def pio_status() -> dict[str, Any]:
+    return pio.status()
+
+
+@router.post("/pio/import")
+async def pio_import(
+    request: Request,
+    env: str | None = Query(None),
+    name: str | None = Query(None),
+    save: bool = Query(True),
+) -> dict[str, Any]:
+    """Import a PlatformIO project.
+
+    Accepted bodies:
+      * JSON ``{ "path": "C:/code/my-project", "env": "esp32dev", "name": "...", "save": true }``
+        — a folder on this computer (the one open in VS Code); compiled in place.
+      * JSON ``{ "files": [{"name": "platformio.ini", "content": "..."}, ...] }``
+        — written to a managed folder under the Velxio data dir.
+      * a raw ``application/zip`` body — extracted under the data dir.
+    """
+    ctype = (request.headers.get("content-type") or "").lower()
+    if "application/zip" in ctype or "application/octet-stream" in ctype:
+        blob = await request.body()
+        if not blob[:2] == b"PK":
+            raise HTTPException(status_code=400, detail="not a .zip file")
+        result = pio.import_project_zip(blob, env=env, name=name)
+    else:
+        try:
+            payload = await request.json()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="expected JSON or a zip body") from exc
+        if not isinstance(payload, dict):
+            raise HTTPException(status_code=400, detail="expected a JSON object")
+        env = env or payload.get("env")
+        name = name or payload.get("name")
+        if payload.get("save") is False:
+            save = False
+        if payload.get("path"):
+            result = pio.import_project_dir(str(payload["path"]), env=env, name=name)
+        elif isinstance(payload.get("files"), list):
+            result = pio.materialize_files(payload["files"], env=env, name=name)
+        else:
+            raise HTTPException(status_code=400, detail="provide 'path', 'files' or a zip body")
+    if not result.get("ok"):
+        raise HTTPException(status_code=400, detail=result.get("error") or "import failed")
+    if save:
+        result["project"] = get_store().create_project(
+            {
+                "name": result["name"],
+                "visibility": "private",
+                "board_type": result["board_type"],
+                "files": result["files"],
+                "file_groups": result["file_groups"],
+                "code": result["files"][0]["content"] if result["files"] else "",
+                "components_json": result["components"],
+                "wires_json": result["wires"],
+                "boards_json": result["boards"],
+                "pio": result["pio"],
+            }
+        )
+    return result
+
+
+@router.post("/pio/compile")
+def pio_compile(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    """Compile a PlatformIO project folder or a saved local project."""
+    env = payload.get("env")
+    force = bool(payload.get("force"))
+    for_hardware = bool(payload.get("for_hardware"))
+    if payload.get("project_id"):
+        proj = get_store().get_project(str(payload["project_id"]))
+        if not proj:
+            raise _not_found("project")
+        meta = proj.get("pio") or {}
+        directory = payload.get("path") or meta.get("dir")
+        env = env or meta.get("env")
+        if not directory:
+            raise HTTPException(status_code=400, detail="project has no PlatformIO folder; pass 'path'")
+        return pio.compile_project(directory, env=env, force=force, for_hardware=for_hardware)
+    if payload.get("path"):
+        return pio.compile_project(str(payload["path"]), env=env, force=force, for_hardware=for_hardware)
+    if isinstance(payload.get("files"), list):
+        return pio.compile_with_ini_files(payload["files"], env=env, force=force, for_hardware=for_hardware)
+    raise HTTPException(status_code=400, detail="provide 'project_id', 'path' or 'files'")
 
 
 # ── adapters ──────────────────────────────────────────────────────────────────

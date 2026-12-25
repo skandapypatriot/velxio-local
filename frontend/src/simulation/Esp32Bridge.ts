@@ -343,6 +343,10 @@ export class Esp32Bridge {
   private _connected = false;
   private _pendingFirmware: string | null = null;
   private _pendingSensors: Array<Record<string, unknown>> = [];
+  /** Latest host-driven ADC values, keyed by worker slot; replayed on start. */
+  private _adcValues = new Map<number, number>();
+  /** Latest host-driven GPIO levels, keyed by GPIO; replayed on start. */
+  private _pinLevels = new Map<number, number>();
 
   // MicroPython: the queued project, and the session that boots the board to
   // its raw REPL, writes the project's files onto the board filesystem and
@@ -490,6 +494,11 @@ export class Esp32Bridge {
           ...(this._pendingFirmware ? { firmware_b64: this._pendingFirmware } : {}),
           // A clock chip's record says the tab's time as of this start.
           sensors: withHostClock(this._pendingSensors),
+          // Analog parts and digital sensors set their pin before Run. The worker
+          // is not connected yet, so replay the latest values with the start:
+          // firmware reads them during setup, before any later command arrives.
+          adc: Array.from(this._adcValues, ([channel, millivolts]) => ({ channel, millivolts })),
+          pins: Array.from(this._pinLevels, ([pin, level]) => ({ pin, level })),
           wifi_enabled: this.wifiEnabled,
         },
       });
@@ -852,6 +861,7 @@ export class Esp32Bridge {
   /** Drive a GPIO pin from an external source (e.g. connected Arduino) */
   sendPinEvent(gpioPin: number, state: boolean): void {
     if (this.ownsSensorPin(gpioPin)) return;
+    this._pinLevels.set(gpioPin, state ? 1 : 0);
     this._send({ type: 'esp32_gpio_in', data: { pin: gpioPin, state: state ? 1 : 0 } });
   }
 
@@ -875,6 +885,7 @@ export class Esp32Bridge {
    */
   releasePinEvent(gpioPin: number, pull?: boolean): void {
     if (pull !== undefined) this.sendPinEvent(gpioPin, pull);
+    else this._pinLevels.delete(gpioPin);
   }
 
   /**
@@ -900,9 +911,11 @@ export class Esp32Bridge {
 
   /** Set an ADC channel voltage (millivolts, 0–3300) */
   setAdc(channel: number, millivolts: number): void {
+    const slot = this.workerAdcSlot(channel);
+    this._adcValues.set(slot, millivolts);
     this._send({
       type: 'esp32_adc_set',
-      data: { channel: this.workerAdcSlot(channel), millivolts },
+      data: { channel: slot, millivolts },
     });
   }
 
