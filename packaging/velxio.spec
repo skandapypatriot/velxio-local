@@ -1,5 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
 """PyInstaller spec for the single-file Velxio local runtime (velxio.exe / velxio)."""
+import sys
 from pathlib import Path
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
@@ -25,6 +26,16 @@ if TOOLCHAIN_BUNDLE.is_file():
 datas += collect_data_files("platformio", include_py_files=True)
 
 hiddenimports = []
+# SCons is loaded from the bundled tool-scons package at run time, so
+# PyInstaller's static analysis does not see its standard-library imports.
+hiddenimports += [
+    "optparse", "cmd", "cProfile", "dbm", "filecmp", "getopt", "gettext",
+    "pdb", "pprint", "socketserver", "sysconfig", "timeit", "unittest",
+    "zipimport", "difflib", "doctest", "textwrap", "pickle", "random",
+    "weakref", "types",
+]
+if sys.platform == "win32":
+    hiddenimports.append("winreg")
 for pkg in (
     "app",
     "uvicorn",
