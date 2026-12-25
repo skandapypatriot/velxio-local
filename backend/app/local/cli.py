@@ -345,17 +345,14 @@ def _dispatch_embedded(argv: list[str]) -> int | None:
     if first == "_pio":
         os.environ.setdefault("PLATFORMIO_NO_ANSI", "1")
         try:
-            from platformio.__main__ import cli as pio_cli
+            # platformio.__main__.main() catches ReturnErrorCode and prints
+            # the real build error; the click command alone leaves it as an
+            # unhandled exception.
+            from platformio.__main__ import main as pio_main
         except Exception as exc:  # pragma: no cover - bundle problem
             print(f"[velxio] PlatformIO Core is not bundled: {exc}", file=sys.stderr)
             return 1
-        sys.argv = ["pio", *argv[1:]]
-        try:
-            pio_cli()
-            return 0
-        except SystemExit as exc:
-            code = exc.code
-            return int(code) if isinstance(code, int) else (0 if code is None else 1)
+        return int(pio_main(["pio", *argv[1:]]) or 0)
     if first == "-m" and len(argv) >= 2:
         import runpy
 
@@ -370,6 +367,12 @@ def _dispatch_embedded(argv: list[str]) -> int | None:
     if first.lower().endswith(".py") and Path(first).is_file():
         import runpy
 
+        # Python puts a script's folder at sys.path[0]; runpy.run_path does
+        # not. SCons (run as `velxio.exe .../tool-scons/scons.py` through
+        # PYTHONEXEPATH) imports its own SCons package from that folder.
+        script_dir = str(Path(first).resolve().parent)
+        if script_dir not in sys.path:
+            sys.path.insert(0, script_dir)
         sys.argv = [first, *argv[1:]]
         try:
             runpy.run_path(first, run_name="__main__")
