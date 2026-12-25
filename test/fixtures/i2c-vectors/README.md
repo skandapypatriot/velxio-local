@@ -41,7 +41,8 @@ until the next sample is due.
 
 A new chip therefore lands with its file, an entry in both gates, and a test
 per side that replays it. The pro BME280 file lives in the pro tree and is
-held by the pro tests.
+held by the pro tests; this local build, which hosts BME280Slave in the worker
+without that pro tree, lists it as PRO_TREE_VECTORS in the backend gate.
 
 ## Polled bits
 

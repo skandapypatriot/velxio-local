@@ -98,6 +98,11 @@ TWINS = {
 # sink takes whatever a display or an expander is sent and hands it to the tab.
 NO_REGISTER_FILE = {'I2CWriteSink'}
 
+# Register-file models whose vector file lives in the pro tree (see the README
+# of test/fixtures/i2c-vectors). This local build hosts BME280Slave in the
+# worker without that pro file, so it is held by the pro tests, not here.
+PRO_TREE_VECTORS = {'BME280Slave'}
+
 FILES = {path.name: json.loads(path.read_text(encoding='utf-8'))
          for path in sorted(VECTOR_DIR.glob('*.json'))}
 
@@ -147,7 +152,7 @@ class TestI2CVectorParity(unittest.TestCase):
                 continue
             if not callable(getattr(cls, 'handle_event', None)):
                 continue
-            self.assertTrue(cls in twins or name in NO_REGISTER_FILE,
+            self.assertTrue(cls in twins or name in NO_REGISTER_FILE or name in PRO_TREE_VECTORS,
                             f'{name} answers the bus but has no vector file in {VECTOR_DIR.name}')
 
 
