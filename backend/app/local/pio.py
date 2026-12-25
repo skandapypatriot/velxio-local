@@ -201,6 +201,21 @@ def find_pio() -> dict[str, Any]:
     usable: it cannot compile anything offline.
     """
     explicit = os.environ.get(PIO_BIN_ENV, "").strip()
+    # The packaged executable ships PlatformIO Core and its platforms: use
+    # them rather than a pio the host happens to have on PATH (an explicit
+    # VELXIO_PIO_BIN still wins). The runner's pip-installed pio.exe is the
+    # same package, but only the bundled core is guaranteed to carry the
+    # platforms offline.
+    if getattr(sys, "frozen", False) and not explicit:
+        core = bundled_core_dir()
+        if core is not None and _platformio_importable():
+            return {
+                "available": True,
+                "source": "bundled",
+                "path": None,
+                "core_dir": str(core),
+                "platforms": _installed_platforms(core),
+            }
     for candidate in _system_pio_candidates():
         if not candidate or not candidate.is_file():
             continue
